@@ -54,8 +54,14 @@ export function useLLM(): UseLLMReturn {
         return () => clearInterval(interval);
 
       } catch (err) {
-        setError(`Failed to load LLM service: ${err}`);
+        const errorMessage = err instanceof Error ? err.message : String(err);
+        setError(`Failed to load LLM service: ${errorMessage}`);
         console.error('LLM loading error:', err);
+        console.error('Error details:', {
+          name: err?.name,
+          message: errorMessage,
+          stack: err?.stack?.slice(0, 200)
+        });
       } finally {
         setIsLoading(false);
       }

@@ -1,4 +1,3 @@
-
 import { useState, useEffect, useCallback, useRef } from 'react';
 import type { BiochemicalSignal } from '@shared/schema';
 
@@ -39,7 +38,7 @@ export function useWebSocket(): WebSocketHookReturn {
   const [connectionError, setConnectionError] = useState<string | null>(null);
   const [biochemicalStreams, setBiochemicalStreams] = useState<BiochemicalStreamData[]>([]);
   const [systemStatus, setSystemStatus] = useState<any>(null);
-  
+
   const wsRef = useRef<WebSocket | null>(null);
   const reconnectTimeoutRef = useRef<NodeJS.Timeout | null>(null);
   const registeredEntityId = useRef<string | null>(null);
@@ -47,18 +46,28 @@ export function useWebSocket(): WebSocketHookReturn {
 
   const connect = useCallback(() => {
     try {
+      // Fix WebSocket URL construction for Replit
       const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-      const wsUrl = `${protocol}//${window.location.host}/ws`;
-      
+      const host = window.location.hostname;
+      let wsUrl;
+
+      // Handle Replit's specific hostname pattern
+      if (host.includes('.replit.dev')) {
+        wsUrl = `${protocol}//${host}/ws`;
+      } else {
+        const port = window.location.port ? `:${window.location.port}` : '';
+        wsUrl = `${protocol}//${host}${port}/ws`;
+      }
+
       console.log('🔌 Attempting WebSocket connection to:', wsUrl);
-      
+
       wsRef.current = new WebSocket(wsUrl);
 
       wsRef.current.onopen = () => {
         console.log('✅ Connected to Mycelial AI biochemical network');
         setIsConnected(true);
         setConnectionError(null);
-        
+
         // Re-register entity if we were previously registered
         if (registeredEntityId.current) {
           sendMessage({
@@ -66,7 +75,7 @@ export function useWebSocket(): WebSocketHookReturn {
             payload: { entityId: registeredEntityId.current }
           });
         }
-        
+
         // Re-subscribe to channels
         if (subscriptions.current.size > 0) {
           sendMessage({
@@ -80,7 +89,7 @@ export function useWebSocket(): WebSocketHookReturn {
         try {
           const message = JSON.parse(event.data);
           setLastMessage(message);
-          
+
           // Handle specific message types
           switch (message.type) {
             case 'biochemical_stream':
@@ -90,17 +99,17 @@ export function useWebSocket(): WebSocketHookReturn {
                 return updated;
               });
               break;
-              
+
             case 'ecosystem_biochemical_state':
               setBiochemicalStreams(message.payload.entities || []);
               break;
-              
+
             case 'system_status':
               if (message.payload.systemStatus) {
                 setSystemStatus(message.payload.systemStatus);
               }
               break;
-              
+
             case 'connection_established':
               setSystemStatus(message.payload.systemStatus);
               break;
@@ -113,7 +122,7 @@ export function useWebSocket(): WebSocketHookReturn {
       wsRef.current.onclose = (event) => {
         console.log('🔌 WebSocket connection closed:', event.code, event.reason);
         setIsConnected(false);
-        
+
         // Attempt to reconnect unless it was a clean close
         if (event.code !== 1000) {
           setConnectionError('Connection lost, attempting to reconnect...');
@@ -137,12 +146,12 @@ export function useWebSocket(): WebSocketHookReturn {
       clearTimeout(reconnectTimeoutRef.current);
       reconnectTimeoutRef.current = null;
     }
-    
+
     if (wsRef.current) {
       wsRef.current.close(1000, 'Client disconnect');
       wsRef.current = null;
     }
-    
+
     setIsConnected(false);
     setConnectionError(null);
   }, []);
@@ -168,7 +177,7 @@ export function useWebSocket(): WebSocketHookReturn {
 
   const updateBiochemicalState = useCallback((signals: Record<BiochemicalSignal, number>, hemisphere?: 'left' | 'right') => {
     if (!registeredEntityId.current) return;
-    
+
     sendMessage({
       type: 'biochemical_update',
       payload: {
@@ -181,7 +190,7 @@ export function useWebSocket(): WebSocketHookReturn {
 
   const sendEntityCommunication = useCallback((communication: Omit<EntityCommunication, 'fromEntityId' | 'timestamp'>) => {
     if (!registeredEntityId.current) return;
-    
+
     sendMessage({
       type: 'entity_communication',
       payload: {

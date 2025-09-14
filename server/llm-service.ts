@@ -2,11 +2,18 @@ import { pipeline, env } from '@xenova/transformers';
 import type { LLMResponse, BiochemicalContext } from '../shared/schema';
 import { cooperativeLearning } from './cooperative-learning';
 
-// Configure Transformers.js environment for Replit
+// Configure Transformers.js environment for Replit with fallbacks
 env.allowLocalModels = false;
 env.allowRemoteModels = true;
 env.useBrowserCache = false;
 env.backends.onnx.wasm.wasmPaths = 'https://cdn.jsdelivr.net/npm/onnxruntime-web@1.14.0/dist/';
+env.cacheDir = './.cache/transformers';
+
+// Set memory limits for Replit environment
+if (typeof process !== 'undefined' && process.env.REPL_ID) {
+  env.backends.onnx.wasm.numThreads = 1;
+  env.backends.onnx.wasm.simd = false;
+}
 
 interface HemisphereModel {
   generator?: any;
@@ -46,15 +53,12 @@ class LLMService {
     try {
       console.log(`🧠 Initializing Dual-LLM System (Attempt ${this.initializationAttempts}/${this.maxAttempts})`);
 
-      // Try Gemma models first, then systematic fallbacks
+      // Use only lightweight models compatible with Replit's memory limits
       const modelOptions = [
-        'Xenova/gemma-2-2b-it',   // Latest Gemma 2 2B Instruct
-        'Xenova/gemma-2b-it',     // Gemma 2B Instruct 
-        'Xenova/gemma-2b',        // Gemma 2B base model
-        'Xenova/distilbert-base-uncased', // Lightweight transformer
-        'Xenova/distilgpt2',      // Smallest GPT
-        'gpt2',                   // Classic GPT-2
-        'Xenova/gpt2'             // Xenova GPT-2
+        'Xenova/distilgpt2',      // Smallest working model (~82MB)
+        'Xenova/gpt2',            // Standard GPT-2 (~500MB)
+        'distilgpt2',             // Alternative distilgpt2
+        'gpt2'                    // Fallback GPT-2
       ];
 
       let selectedModel = null;
@@ -65,35 +69,25 @@ class LLMService {
         try {
           console.log(`🔍 Testing model: ${modelName}`);
 
-          // Progressive model configuration based on model type and size
-          const isGemma = modelName.toLowerCase().includes('gemma');
-          const isLarge = isGemma || modelName.includes('gpt2');
-          const isXenova = modelName.startsWith('Xenova/');
-
+          // Lightweight configuration for Replit environment
           const pipelineConfig = {
-            device: 'cpu', // Force CPU for Replit compatibility
-            dtype: isGemma ? 'fp16' : 'fp32', // Use fp16 for memory efficiency on Gemma
-            // Remove model_file_name as it may cause issues
+            device: 'cpu',
+            dtype: 'fp32',
+            quantized: true, // Enable quantization for memory efficiency
             progress_callback: (data) => {
-              const progress = Math.round(data.progress || 0);
-              if (data.status === 'downloading') {
-                console.log(`📥 ${modelName}: ${data.name} - ${progress}%`);
-              } else if (data.status === 'loading') {
-                console.log(`🔧 ${modelName}: Loading ${data.name}...`);
-              } else if (data.status === 'ready') {
-                console.log(`✅ ${modelName}: ${data.name} ready`);
-              } else if (data.status === 'initiate') {
-                console.log(`🚀 ${modelName}: Starting download of ${data.name}`);
+              if (data.status && data.progress !== undefined) {
+                const progress = Math.round(data.progress * 100);
+                console.log(`📥 ${modelName}: ${data.status} - ${progress}%`);
+              } else if (data.status) {
+                console.log(`🔧 ${modelName}: ${data.status}`);
               }
             },
-            // Add cache configuration for better performance
+            // Minimal cache for Replit
             cache_dir: './.cache/transformers',
             local_files_only: false,
-            // Memory optimization for larger models
-            ...(isLarge && {
-              low_cpu_mem_usage: true,
-              torch_dtype: isGemma ? 'float16' : 'float32'
-            })
+            // Memory constraints for free tier
+            max_memory: '512MB',
+            low_cpu_mem_usage: true
           };
 
           const testPipeline = await pipeline('text-generation', modelName, pipelineConfig);
@@ -120,41 +114,81 @@ class LLMService {
         } catch (error) {
           lastError = error;
 
-          // Extract comprehensive error information
-          const errorInfo = {
-            message: error?.message || error?.toString() || 'Unknown error',
-            name: error?.name || 'UnknownError',
-            code: error?.code || 'NO_CODE',
-            type: typeof error,
-            constructor: error?.constructor?.name,
-            stack: error?.stack?.slice(0, 300),
-            // Additional properties that might exist
-            status: error?.status,
-            statusText: error?.statusText,
-            url: error?.url,
-            // Raw error for debugging
-            raw: JSON.stringify(error, Object.getOwnPropertyNames(error))
-          };
+          // Comprehensive error extraction with null safety
+          let errorMessage = 'Unknown error';
+          let errorDetails = {};
 
-          console.log(`❌ Model ${modelName} failed with detailed error:`);
-          console.log(`Message: ${errorInfo.message}`);
-          console.log(`Type: ${errorInfo.name} (${errorInfo.type})`);
-          console.log(`Raw error data:`, errorInfo.raw);
+          try {
+            if (error && typeof error === 'object') {
+              errorMessage = error.message || error.toString() || 'Object error without message';
+              errorDetails = {
+                name: error.name || 'UnknownError',
+                code: error.code || 'NO_CODE',
+                stack: error.stack ? error.stack.slice(0, 200) : 'No stack trace',
+                status: error.status,
+                statusText: error.statusText,
+                type: typeof error,
+                constructor: error.constructor ? error.constructor.name : 'Unknown',
+                // Safely stringify the error
+                stringified: JSON.stringify(error, (key, value) => {
+                  if (key === 'stack') return value ? value.slice(0, 100) : 'No stack';
+                  return value;
+                })
+              };
+            } else if (typeof error === 'string') {
+              errorMessage = error;
+              errorDetails = { type: 'string', value: error };
+            } else {
+              errorMessage = `Non-object error: ${String(error)}`;
+              errorDetails = { type: typeof error, value: String(error) };
+            }
+          } catch (stringifyError) {
+            errorMessage = 'Error occurred but could not be serialized';
+            errorDetails = { serializationError: stringifyError.message };
+          }
 
-          // Log specific error patterns
-          if (errorInfo.message.includes('404') || errorInfo.message.includes('not found')) {
-            console.log(`🔍 Model ${modelName} not found in repository - trying next model`);
-          } else if (errorInfo.message.includes('memory') || errorInfo.message.includes('Memory')) {
-            console.log(`💾 Memory issue with ${modelName} - trying smaller model`);
-          } else if (errorInfo.message.includes('network') || errorInfo.message.includes('fetch')) {
-            console.log(`🌐 Network issue downloading ${modelName} - trying next model`);
+          console.error(`❌ Model ${modelName} failed:`);
+          console.error(`Error Message: ${errorMessage}`);
+          console.error(`Error Details:`, JSON.stringify(errorDetails, null, 2));
+
+          // Categorize and log specific error patterns
+          if (errorMessage.includes('404') || errorMessage.includes('not found') || errorMessage.includes('Not Found')) {
+            console.log(`🔍 ${modelName} not found in Hugging Face Hub`);
+          } else if (errorMessage.includes('memory') || errorMessage.includes('Memory') || errorMessage.includes('OOM')) {
+            console.log(`💾 Memory limit exceeded with ${modelName}`);
+          } else if (errorMessage.includes('network') || errorMessage.includes('fetch') || errorMessage.includes('NetworkError')) {
+            console.log(`🌐 Network connection failed for ${modelName}`);
+          } else if (errorMessage.includes('CORS')) {
+            console.log(`🚫 CORS policy blocked ${modelName}`);
+          } else if (errorMessage.includes('timeout') || errorMessage.includes('Timeout')) {
+            console.log(`⏰ Download timeout for ${modelName}`);
+          } else {
+            console.log(`🔥 Unexpected error with ${modelName}: ${errorMessage.slice(0, 100)}`);
           }
         }
       }
 
       if (!selectedModel) {
-        // Enable fallback mode with mock responses
-        console.log('⚠️ No working LLM models found, enabling fallback mode');
+        // Phase 3: Enhanced error recovery with diagnostic information
+        console.log('⚠️ No working LLM models found, enabling enhanced fallback mode');
+        console.log('📊 Environment diagnostics:');
+        console.log(`- Platform: ${process.platform}`);
+        console.log(`- Memory Usage: ${Math.round(process.memoryUsage().heapUsed / 1024 / 1024)}MB`);
+        console.log(`- Node Version: ${process.version}`);
+        console.log(`- Cache Dir Exists: ${require('fs').existsSync('./.cache')}`);
+        
+        // Phase 4: Progressive model loading - try even smaller models
+        console.log('🔄 Phase 4: Attempting minimal model fallback...');
+        try {
+          await this.tryMinimalModels();
+          if (this.leftHemisphere.isLoaded) {
+            console.log('✅ Minimal model successfully loaded');
+            return;
+          }
+        } catch (minimalError) {
+          console.error('💥 Even minimal models failed:', minimalError.message);
+        }
+
         this.fallbackMode = true;
         this.setupFallbackMode(lastError);
         return;
@@ -240,6 +274,53 @@ class LLMService {
 
     this.startActivityMonitoring();
     console.log('✅ Fallback mode activated - system operational with mock responses');
+  }
+
+  private async tryMinimalModels(): Promise<void> {
+    // Phase 4: Try the absolute smallest models possible
+    const minimalModels = [
+      'Xenova/distilbert-base-uncased', // Classification model (~67MB)
+      'microsoft/DialoGPT-small',       // Tiny conversation model
+    ];
+
+    for (const modelName of minimalModels) {
+      try {
+        console.log(`🔍 Trying minimal model: ${modelName}`);
+        
+        // Ultra-lightweight configuration
+        const pipeline = await pipeline('text-generation', modelName, {
+          device: 'cpu',
+          dtype: 'fp32',
+          quantized: true,
+          cache_dir: './.cache/transformers',
+          local_files_only: false,
+          progress_callback: (data) => {
+            console.log(`📥 ${modelName}: ${data.status}`);
+          }
+        });
+
+        // Quick test
+        const test = await pipeline('Hello', { max_new_tokens: 1 });
+        if (test && test[0]) {
+          this.leftHemisphere.generator = pipeline;
+          this.leftHemisphere.isLoaded = true;
+          this.leftHemisphere.modelName = `${modelName} (Minimal)`;
+          
+          this.rightHemisphere.generator = pipeline;
+          this.rightHemisphere.isLoaded = true;
+          this.rightHemisphere.modelName = `${modelName} (Minimal)`;
+          
+          this.bridgeActive = true;
+          this.fallbackMode = false;
+          console.log(`✅ Minimal model ${modelName} working`);
+          return;
+        }
+      } catch (error) {
+        console.log(`❌ Minimal model ${modelName} failed: ${error.message}`);
+      }
+    }
+    
+    throw new Error('All minimal models failed');
   }
 
   private startActivityMonitoring(): void {
