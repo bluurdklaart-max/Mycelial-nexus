@@ -270,9 +270,9 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
   });
 
+  // Use the centralized websocket manager
   // Store active WebSocket connections
   const clients = new Set<WebSocket>();
-  const websocketManager = new WebsocketManager(clients);
 
   // Biochemical engine for processing and routing signals
   class BiochemicalEngine {

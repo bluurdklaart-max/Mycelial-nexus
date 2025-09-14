@@ -37,6 +37,13 @@ app.use((req, res, next) => {
 });
 
 (async () => {
+  // Initialize LLM service first
+  const { llmService } = await import('./llm-service');
+  console.log('🚀 Starting LLM service initialization...');
+  llmService.initialize().catch(err => {
+    console.error('⚠️ LLM service initialization failed, will use fallback mode:', err);
+  });
+
   const server = await registerRoutes(app);
 
   app.use((err: any, _req: Request, res: Response, _next: NextFunction) => {

@@ -137,7 +137,7 @@ export type ChatMessage = {
   timestamp: number;
 };
 
-export interface BiochemicalSignal {
+export interface BiochemicalProfile {
   trust: number;
   empathy: number;
   curiosity: number;
@@ -150,7 +150,7 @@ export interface BiochemicalSignal {
 
 export interface LLMResponse {
   content: string;
-  biochemicalSignature: BiochemicalSignal;
+  biochemicalSignature: Record<BiochemicalSignal, number>;
   hemisphere: 'left' | 'right' | 'bridge';
   confidence: number;
   entityId: string;
@@ -158,7 +158,7 @@ export interface LLMResponse {
 }
 
 export interface BiochemicalContext {
-  currentState: BiochemicalSignal;
+  currentState: Record<BiochemicalSignal, number>;
   environmentalFactors?: {
     biome?: string;
     population?: number;
@@ -166,7 +166,7 @@ export interface BiochemicalContext {
   };
   recentInteractions?: Array<{
     type: string;
-    impact: BiochemicalSignal;
+    impact: Record<BiochemicalSignal, number>;
     timestamp: number;
   }>;
 }
