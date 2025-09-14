@@ -427,6 +427,17 @@ class WebSocketManager {
   getBiochemicalStreams(): BiochemicalStreamData[] {
     return Array.from(this.biochemicalStreams.values());
   }
+
+  broadcastToAll(message: any) {
+    this.clients.forEach((client) => {
+      if (client.ws.readyState === WebSocket.OPEN) {
+        client.ws.send(JSON.stringify({
+          ...message,
+          timestamp: message.timestamp || Date.now()
+        }));
+      }
+    });
+  }
 }
 
 export const websocketManager = new WebSocketManager();

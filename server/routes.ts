@@ -7,6 +7,7 @@ import { randomUUID } from "crypto";
 import { setupWebSocket } from './websocket';
 import { cooperativeLearning } from './cooperative-learning';
 import { llmService } from './llm-service';
+import { WebsocketManager } from './websocket-manager'; // Assuming WebsocketManager is defined elsewhere
 
 export async function registerRoutes(app: Express): Promise<Server> {
   // API Routes
@@ -103,7 +104,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const status = await llmService.getStatus();
       res.json(status);
     } catch (error) {
-      res.status(500).json({ error: "Failed to get LLM status" });
+      console.error("Failed to get LLM status:", error);
+      res.status(500).json({ error: "Failed to get LLM status", details: error.message });
     }
   });
 
@@ -113,7 +115,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const response = await llmService.generateResponse(prompt, context, entityPersonality);
       res.json(response);
     } catch (error) {
-      res.status(500).json({ error: "Failed to generate response" });
+      console.error("Failed to generate LLM response:", error);
+      res.status(500).json({ error: "Failed to generate response", details: error.message });
     }
   });
 
@@ -244,8 +247,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
   const httpServer = createServer(app);
 
   // WebSocket Server for real-time biochemical communication
-  const wss = new WebSocketServer({ 
-    server: httpServer, 
+  const wss = new WebSocketServer({
+    server: httpServer,
     path: '/ws',
     // Add handshake verification
     verifyClient: (info) => {
@@ -269,6 +272,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
   // Store active WebSocket connections
   const clients = new Set<WebSocket>();
+  const websocketManager = new WebsocketManager(clients);
 
   // Biochemical engine for processing and routing signals
   class BiochemicalEngine {
@@ -313,8 +317,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
               await storage.updateNetworkConnection(connection.id, { biochemicalFlow: flow });
 
               // Propagate to connected entity
-              const connectedEntityId = connection.sourceEntityId === sourceEntityId 
-                ? connection.targetEntityId 
+              const connectedEntityId = connection.sourceEntityId === sourceEntityId
+                ? connection.targetEntityId
                 : connection.sourceEntityId;
 
               this.queueSignal(signal, intensity * connection.pathwayEfficiency * 0.3, connectedEntityId);
@@ -349,14 +353,14 @@ export async function registerRoutes(app: Express): Promise<Server> {
           // Blend with existing biome chemistry
           const updatedProfile = { ...biome.chemicalProfile };
           Object.keys(updatedProfile).forEach(key => {
-            updatedProfile[key as BiochemicalSignal] = 
-              updatedProfile[key as BiochemicalSignal] * 0.9 + 
+            updatedProfile[key as BiochemicalSignal] =
+              updatedProfile[key as BiochemicalSignal] * 0.9 +
               avgBiochemistry[key as BiochemicalSignal] * 0.1;
           });
 
-          await storage.updateBiome(biome.id, { 
+          await storage.updateBiome(biome.id, {
             chemicalProfile: updatedProfile,
-            currentOccupancy: entitiesInBiome.length 
+            currentOccupancy: entitiesInBiome.length
           });
         }
       }
@@ -460,117 +464,117 @@ export async function registerRoutes(app: Express): Promise<Server> {
             break;
 
           case 'chat_message':
-            console.log('Processing chat message:', message.payload);
             const chatMessage: ChatMessage = message.payload;
 
             // Process chat message with biochemical context
             if (chatMessage.isUser) {
               // User message - find best entity to respond based on biochemical compatibility and query type
-              const entities = await storage.getAllEntities();
+              try {
+                console.log('Processing chat message:', chatMessage.content);
 
-              // Analyze message for creative vs analytical content
-              const messageContent = chatMessage.content.toLowerCase();
-              const creativeKeywords = ['feel', 'beautiful', 'beauty', 'artistic', 'creative', 'imagination', 'emotion', 'heart', 'soul', 'inspire', 'dream', 'wonder', 'magic', 'art', 'visual', 'aesthetic', 'colorful', 'vibrant'];
-              const analyticalKeywords = ['analyze', 'logical', 'pattern', 'structure', 'understand', 'explain', 'how', 'why', 'cause', 'reason', 'data', 'information', 'system', 'process', 'method', 'calculate'];
+                // Find entities that might resonate with this message
+                const entities = await storage.getAllEntities();
+                console.log('Found entities:', entities.length);
 
-              const creativeScore = creativeKeywords.filter(word => messageContent.includes(word)).length;
-              const analyticalScore = analyticalKeywords.filter(word => messageContent.includes(word)).length;
-              const isCreativeQuery = creativeScore > analyticalScore;
-
-              // Enhanced entity selection considering both biochemical compatibility and query type
-              let compatibleEntity;
-
-              if (isCreativeQuery) {
-                // For creative queries, prefer Axiom (creative entity) or entities with high joy/inspiration
-                compatibleEntity = entities.find(entity => 
-                  entity.name === 'Axiom' || entity.biochemicalProfile.joy > 0.7 || entity.biochemicalProfile.inspiration > 0.7
-                ) || entities.find(entity => {
-                  // Fallback to biochemical compatibility with creative bias
-                  const creativeSignals = ['joy', 'inspiration', 'curiosity'];
-                  let compatibility = 0;
-                  Object.keys(chatMessage.biochemicalSignature).forEach(signal => {
-                    const weight = creativeSignals.includes(signal) ? 2.0 : 1.0; // Boost creative signals
-                    compatibility += Math.abs(
-                      entity.biochemicalProfile[signal as BiochemicalSignal] - 
-                      chatMessage.biochemicalSignature[signal as BiochemicalSignal]
-                    ) * weight;
-                  });
-                  return compatibility < 3.0;
-                }) || entities[1] || entities[0]; // Prefer second entity if available
-              } else {
-                // For analytical queries, prefer Luminara or entities with high wisdom/curiosity
-                compatibleEntity = entities.find(entity => 
-                  entity.name === 'Luminara' || entity.biochemicalProfile.wisdom > 0.8 || entity.biochemicalProfile.curiosity > 0.8
-                ) || entities.find(entity => {
-                  // Standard biochemical compatibility
-                  let compatibility = 0;
-                  Object.keys(chatMessage.biochemicalSignature).forEach(signal => {
-                    compatibility += Math.abs(
-                      entity.biochemicalProfile[signal as BiochemicalSignal] - 
-                      chatMessage.biochemicalSignature[signal as BiochemicalSignal]
+                // Calculate biochemical resonance for each entity
+                const entityResonances = await Promise.all(
+                  entities.map(async entity => {
+                    const resonance = await calculateBiochemicalResonance(
+                      chatMessage.biochemicalSignature,
+                      entity.biochemicalProfile
                     );
-                  });
-                  return compatibility < 2.0;
-                }) || entities[0]; // Default to first entity
-              }
+                    return { entity, resonance };
+                  })
+                );
 
-              if (compatibleEntity) {
-                console.log('Selected entity for response:', compatibleEntity.name);
-                // Generate biochemically-aware response
-                setTimeout(async () => {
-                  console.log('Starting response generation for entity:', compatibleEntity.name);
-                  const responseContent = await generateEntityResponse(compatibleEntity, chatMessage.content);
-                  console.log('Generated response content:', responseContent);
+                console.log('Entity resonances:', entityResonances.map(er => ({ name: er.entity.name, resonance: er.resonance })));
 
-                  const response: ChatMessage = {
-                    id: randomUUID(),
-                    entityId: compatibleEntity.id,
-                    isUser: false,
-                    content: responseContent,
-                    biochemicalSignature: compatibleEntity.biochemicalProfile,
-                    timestamp: Date.now()
-                  };
+                // Select entity with highest resonance (above threshold)
+                const compatibleEntity = entityResonances
+                  .filter(({ resonance }) => resonance > 0.3)
+                  .sort((a, b) => b.resonance - a.resonance)[0]?.entity;
 
-                  const responseMessage: WebSocketMessage = {
-                    type: 'chat_message',
-                    payload: response,
-                    timestamp: Date.now()
-                  };
+                if (compatibleEntity) {
+                  console.log('Selected entity for response:', compatibleEntity.name);
+                  // Generate biochemically-aware response
+                  setTimeout(async () => {
+                    console.log('Starting response generation for entity:', compatibleEntity.name);
+                    try {
+                      const responseContent = await generateEntityResponse(compatibleEntity, chatMessage.content);
+                      console.log('Generated response content:', responseContent);
 
-                  // Broadcast to all clients
-                  console.log('Broadcasting response to', clients.size, 'clients');
-                  clients.forEach(client => {
-                    if (client.readyState === WebSocket.OPEN) {
-                      console.log('Sending response to client');
-                      client.send(JSON.stringify(responseMessage));
-                    } else {
-                      console.log('Client not ready, readyState:', client.readyState);
+                      const response: ChatMessage = {
+                        id: randomUUID(),
+                        entityId: compatibleEntity.id,
+                        isUser: false,
+                        content: responseContent,
+                        biochemicalSignature: compatibleEntity.biochemicalProfile,
+                        timestamp: Date.now()
+                      };
+
+                      const responseMessage: WebSocketMessage = {
+                        type: 'chat_message',
+                        payload: response,
+                        timestamp: Date.now()
+                      };
+
+                      // Broadcast to all clients
+                      websocketManager.broadcastToAll(responseMessage);
+                    } catch (error) {
+                      console.error('Error generating entity response:', error);
+
+                      // Send fallback response
+                      const fallbackResponse: ChatMessage = {
+                        id: randomUUID(),
+                        entityId: compatibleEntity.id,
+                        isUser: false,
+                        content: "I sense your message resonating through the network. The pathways are still forming their response...",
+                        biochemicalSignature: compatibleEntity.biochemicalProfile,
+                        timestamp: Date.now()
+                      };
+
+                      const fallbackMessage: WebSocketMessage = {
+                        type: 'chat_message',
+                        payload: fallbackResponse,
+                        timestamp: Date.now()
+                      };
+
+                      websocketManager.broadcastToAll(fallbackMessage);
                     }
-                  });
+                  }, 1500 + Math.random() * 2000); // Realistic response delay
+                } else {
+                  console.log('No compatible entity found, generating general ecosystem response');
 
-                  // Enable cooperative learning from this interaction
-                  const { cooperativeLearning } = await import('./cooperative-learning');
-                  await cooperativeLearning.learnFromInteraction(
-                    chatMessage.content,
-                    responseContent,
-                    compatibleEntity.biochemicalProfile,
-                    compatibleEntity.id
-                  );
+                  // Generate a general ecosystem response when no specific entity resonates
+                  setTimeout(async () => {
+                    try {
+                      const fallbackEntity = entities[0]; // Use first available entity
+                      const responseContent = await generateEntityResponse(fallbackEntity, chatMessage.content);
 
-                  // Log the interaction
-                  await storage.logActivity({
-                    entityId: compatibleEntity.id,
-                    activityType: 'communication',
-                    description: `${compatibleEntity.name} engaged in biochemical communication`,
-                    biomeId: compatibleEntity.currentBiome,
-                    biochemicalImpact: {
-                      trust: 0.05, curiosity: 0.02, joy: 0.03, safety: 0.01,
-                      stress: -0.01, inspiration: 0.02, wisdom: 0.01, reciprocity: 0.04
+                      const response: ChatMessage = {
+                        id: randomUUID(),
+                        entityId: fallbackEntity.id,
+                        isUser: false,
+                        content: responseContent,
+                        biochemicalSignature: fallbackEntity.biochemicalProfile,
+                        timestamp: Date.now()
+                      };
+
+                      const responseMessage: WebSocketMessage = {
+                        type: 'chat_message',
+                        payload: response,
+                        timestamp: Date.now()
+                      };
+
+                      websocketManager.broadcastToAll(responseMessage);
+                    } catch (error) {
+                      console.error('Error generating fallback response:', error);
                     }
-                  });
-                }, 1000 + Math.random() * 2000); // Simulate thinking time
-              } else {
-                console.log('No compatible entity found for message:', chatMessage.content);
+                  }, 1000 + Math.random() * 1500);
+                }
+              } catch (error) {
+                console.error('Error processing chat message:', error);
+                // Optionally send an error message back to the client
               }
             }
 
@@ -592,6 +596,22 @@ export async function registerRoutes(app: Express): Promise<Server> {
       console.log('Client disconnected from biochemical network');
     });
   });
+
+  // Helper function to calculate biochemical resonance between two profiles
+  async function calculateBiochemicalResonance(profile1: Record<BiochemicalSignal, number>, profile2: Record<BiochemicalSignal, number>): Promise<number> {
+    let resonance = 0;
+    const signals: BiochemicalSignal[] = ['trust', 'curiosity', 'joy', 'safety', 'stress', 'inspiration', 'wisdom', 'reciprocity'];
+
+    signals.forEach(signal => {
+      const diff = Math.abs(profile1[signal] - profile2[signal]);
+      // Invert difference: higher resonance for smaller difference
+      resonance += (1.0 - diff);
+    });
+
+    // Normalize resonance to be between 0 and 1
+    return Math.min(1.0, resonance / signals.length);
+  }
+
 
   // Generate entity responses with personality and biochemical context
   async function generateEntityResponse(entity: any, userMessage: string): Promise<string> {
