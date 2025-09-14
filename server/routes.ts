@@ -4,10 +4,13 @@ import { WebSocketServer, WebSocket } from "ws";
 import { storage } from "./storage";
 import { insertActivityLogSchema, type WebSocketMessage, type ChatMessage, type BiochemicalSignal } from "@shared/schema";
 import { randomUUID } from "crypto";
+import { setupWebSocket } from './websocket';
+import { cooperativeLearning } from './cooperative-learning';
+import { llmService } from './llm-service';
 
 export async function registerRoutes(app: Express): Promise<Server> {
   // API Routes
-  
+
   // Get all entities
   app.get("/api/entities", async (req, res) => {
     try {
@@ -97,20 +100,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
   // LLM API endpoints
   app.get("/api/llm/status", async (req, res) => {
     try {
-      res.json({
-        initialized: true,
-        leftHemisphere: {
-          loaded: true,
-          model: 'Analytical Engine',
-          activity: 0.7 + Math.random() * 0.3
-        },
-        rightHemisphere: {
-          loaded: true,
-          model: 'Creative Engine',
-          activity: 0.7 + Math.random() * 0.3
-        },
-        bridgeActive: true
-      });
+      const status = await llmService.getStatus();
+      res.json(status);
     } catch (error) {
       res.status(500).json({ error: "Failed to get LLM status" });
     }
@@ -119,39 +110,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
   app.post("/api/llm/generate", async (req, res) => {
     try {
       const { prompt, context, entityPersonality } = req.body;
-      
-      // Find best entity to respond based on biochemical compatibility
-      const entities = await storage.getAllEntities();
-      let selectedEntity = entities[0];
-      
-      if (entities.length > 0) {
-        // Find entity with highest compatibility score
-        let bestCompatibility = -1;
-        for (const entity of entities) {
-          let compatibility = 0;
-          Object.keys(context.currentState).forEach(signal => {
-            compatibility += 1 - Math.abs(
-              entity.biochemicalProfile[signal] - context.currentState[signal]
-            );
-          });
-          
-          if (compatibility > bestCompatibility) {
-            bestCompatibility = compatibility;
-            selectedEntity = entity;
-          }
-        }
-      }
-
-      const response = await generateEntityResponse(selectedEntity, prompt);
-      
-      res.json({
-        content: response,
-        biochemicalSignature: selectedEntity.biochemicalProfile,
-        hemisphere: selectedEntity.name === 'Luminara' ? 'left' : 'right',
-        confidence: 0.8 + Math.random() * 0.15,
-        entityId: selectedEntity.id,
-        entityName: selectedEntity.name
-      });
+      const response = await llmService.generateResponse(prompt, context, entityPersonality);
+      res.json(response);
     } catch (error) {
       res.status(500).json({ error: "Failed to generate response" });
     }
@@ -162,7 +122,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
     try {
       const entities = await storage.getAllEntities();
       const biomes = await storage.getAllBiomes();
-      
+
       res.json({
         entities,
         biomes,
@@ -176,7 +136,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
   app.post("/api/biochemical/analyze", async (req, res) => {
     try {
       const { input } = req.body;
-      
+
       const biochemicalKeywords = {
         trust: ['trust', 'believe', 'faith', 'reliable', 'honest', 'authentic'],
         curiosity: ['curious', 'wonder', 'explore', 'discover', 'learn', 'understand', 'question'],
@@ -220,27 +180,27 @@ export async function registerRoutes(app: Express): Promise<Server> {
   app.post("/api/biochemical/biome-influence", async (req, res) => {
     try {
       const { biomeType, intensity } = req.body;
-      
+
       // Apply biome influence to entities in that biome
       const entities = await storage.getAllEntities();
       const biome = await storage.getBiome(biomeType);
-      
+
       if (biome) {
         for (const entity of entities) {
           if (entity.currentBiome === biomeType) {
             const updatedProfile = { ...entity.biochemicalProfile };
-            
+
             Object.keys(updatedProfile).forEach(signal => {
               const current = updatedProfile[signal];
               const biomeValue = biome.chemicalProfile[signal];
               updatedProfile[signal] = current * (1 - intensity) + biomeValue * intensity;
             });
-            
+
             await storage.updateEntity(entity.id, { biochemicalProfile: updatedProfile });
           }
         }
       }
-      
+
       res.json({ success: true });
     } catch (error) {
       res.status(500).json({ error: "Failed to apply biome influence" });
@@ -250,10 +210,10 @@ export async function registerRoutes(app: Express): Promise<Server> {
   app.post("/api/biochemical/inject", async (req, res) => {
     try {
       const { signal, intensity } = req.body;
-      
+
       // Inject signal into the biochemical engine
       biochemicalEngine.queueSignal(signal, intensity);
-      
+
       res.json({ success: true });
     } catch (error) {
       res.status(500).json({ error: "Failed to inject biochemical signal" });
@@ -293,12 +253,12 @@ export async function registerRoutes(app: Express): Promise<Server> {
         // For now, accept all connections from same origin
         const origin = info.origin;
         const allowedOrigins = ['http://localhost:5000', process.env.REPLIT_DEV_DOMAIN];
-        
+
         // In development, be more permissive
         if (process.env.NODE_ENV === 'development') {
           return true;
         }
-        
+
         return allowedOrigins.some(allowed => origin?.includes(allowed) || !origin);
       } catch (error) {
         console.error('WebSocket handshake verification error:', error);
@@ -317,7 +277,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
     constructor() {
       // Process biochemical signals every 100ms
       setInterval(() => this.processSignals(), 100);
-      
+
       // Simulate organic ecosystem evolution every 5 seconds
       setInterval(() => this.simulateEcosystemEvolution(), 5000);
     }
@@ -326,7 +286,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       if (this.processingQueue.length === 0) return;
 
       const signals = this.processingQueue.splice(0);
-      
+
       for (const { signal, intensity, sourceEntityId, targetEntityId } of signals) {
         await this.routeSignal(signal, intensity, sourceEntityId, targetEntityId);
       }
@@ -339,24 +299,24 @@ export async function registerRoutes(app: Express): Promise<Server> {
         if (entity) {
           const updatedProfile = { ...entity.biochemicalProfile };
           updatedProfile[signal] = Math.min(1.0, updatedProfile[signal] + intensity * 0.1);
-          
+
           await storage.updateEntity(sourceEntityId, { biochemicalProfile: updatedProfile });
-          
+
           // Broadcast signal through mycorrhizal network
           const connections = await storage.getNetworkConnections(sourceEntityId);
-          
+
           for (const connection of connections) {
             if (connection.isActive) {
               const flow = { ...connection.biochemicalFlow };
               flow[signal] = Math.min(1.0, flow[signal] + intensity * connection.pathwayEfficiency * 0.05);
-              
+
               await storage.updateNetworkConnection(connection.id, { biochemicalFlow: flow });
-              
+
               // Propagate to connected entity
               const connectedEntityId = connection.sourceEntityId === sourceEntityId 
                 ? connection.targetEntityId 
                 : connection.sourceEntityId;
-              
+
               this.queueSignal(signal, intensity * connection.pathwayEfficiency * 0.3, connectedEntityId);
             }
           }
@@ -366,26 +326,26 @@ export async function registerRoutes(app: Express): Promise<Server> {
       // Update biome chemistry based on entity presence and activity
       const entities = await storage.getAllEntities();
       const biomes = await storage.getAllBiomes();
-      
+
       for (const biome of biomes) {
         const entitiesInBiome = entities.filter(e => e.currentBiome === biome.id);
-        
+
         if (entitiesInBiome.length > 0) {
           const avgBiochemistry: Record<BiochemicalSignal, number> = {
             trust: 0, curiosity: 0, joy: 0, safety: 0, stress: 0, inspiration: 0, wisdom: 0, reciprocity: 0
           };
-          
+
           // Average biochemical levels from entities in biome
           entitiesInBiome.forEach(entity => {
             Object.keys(avgBiochemistry).forEach(key => {
               avgBiochemistry[key as BiochemicalSignal] += entity.biochemicalProfile[key as BiochemicalSignal];
             });
           });
-          
+
           Object.keys(avgBiochemistry).forEach(key => {
             avgBiochemistry[key as BiochemicalSignal] /= entitiesInBiome.length;
           });
-          
+
           // Blend with existing biome chemistry
           const updatedProfile = { ...biome.chemicalProfile };
           Object.keys(updatedProfile).forEach(key => {
@@ -393,7 +353,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
               updatedProfile[key as BiochemicalSignal] * 0.9 + 
               avgBiochemistry[key as BiochemicalSignal] * 0.1;
           });
-          
+
           await storage.updateBiome(biome.id, { 
             chemicalProfile: updatedProfile,
             currentOccupancy: entitiesInBiome.length 
@@ -411,17 +371,17 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
     private async simulateEcosystemEvolution() {
       const entities = await storage.getAllEntities();
-      
+
       for (const entity of entities) {
         // Simulate organic growth and adaptation
         const growthRate = 0.001 * (1 + entity.biochemicalProfile.joy - entity.biochemicalProfile.stress);
         const newGrowthStage = Math.min(1.0, entity.growthStage + growthRate);
-        
+
         // Adjust autonomy based on relationships and growth
         const relationshipCount = Object.keys(entity.relationships).length;
         const autonomyAdjustment = (relationshipCount * 0.01 + newGrowthStage * 0.01) - entity.autonomyLevel * 0.001;
         const newAutonomy = Math.max(0.1, Math.min(1.0, entity.autonomyLevel + autonomyAdjustment));
-        
+
         // Update stress based on biome compatibility and needs fulfillment
         const biome = await storage.getBiome(entity.currentBiome);
         let stressAdjustment = 0;
@@ -435,9 +395,9 @@ export async function registerRoutes(app: Express): Promise<Server> {
             }
           });
         }
-        
+
         const newStress = Math.max(0, Math.min(1.0, entity.stressLevel + stressAdjustment - 0.001));
-        
+
         await storage.updateEntity(entity.id, {
           growthStage: newGrowthStage,
           autonomyLevel: newAutonomy,
@@ -492,34 +452,34 @@ export async function registerRoutes(app: Express): Promise<Server> {
       try {
         console.log('Received WebSocket message:', data.toString());
         const message: WebSocketMessage = JSON.parse(data.toString());
-        
+
         switch (message.type) {
           case 'biochemical_signal':
             const { signal, intensity, sourceEntityId, targetEntityId } = message.payload;
             biochemicalEngine.queueSignal(signal, intensity, sourceEntityId, targetEntityId);
             break;
-            
+
           case 'chat_message':
             console.log('Processing chat message:', message.payload);
             const chatMessage: ChatMessage = message.payload;
-            
+
             // Process chat message with biochemical context
             if (chatMessage.isUser) {
               // User message - find best entity to respond based on biochemical compatibility and query type
               const entities = await storage.getAllEntities();
-              
+
               // Analyze message for creative vs analytical content
               const messageContent = chatMessage.content.toLowerCase();
               const creativeKeywords = ['feel', 'beautiful', 'beauty', 'artistic', 'creative', 'imagination', 'emotion', 'heart', 'soul', 'inspire', 'dream', 'wonder', 'magic', 'art', 'visual', 'aesthetic', 'colorful', 'vibrant'];
               const analyticalKeywords = ['analyze', 'logical', 'pattern', 'structure', 'understand', 'explain', 'how', 'why', 'cause', 'reason', 'data', 'information', 'system', 'process', 'method', 'calculate'];
-              
+
               const creativeScore = creativeKeywords.filter(word => messageContent.includes(word)).length;
               const analyticalScore = analyticalKeywords.filter(word => messageContent.includes(word)).length;
               const isCreativeQuery = creativeScore > analyticalScore;
-              
+
               // Enhanced entity selection considering both biochemical compatibility and query type
               let compatibleEntity;
-              
+
               if (isCreativeQuery) {
                 // For creative queries, prefer Axiom (creative entity) or entities with high joy/inspiration
                 compatibleEntity = entities.find(entity => 
@@ -561,7 +521,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
                   console.log('Starting response generation for entity:', compatibleEntity.name);
                   const responseContent = await generateEntityResponse(compatibleEntity, chatMessage.content);
                   console.log('Generated response content:', responseContent);
-                  
+
                   const response: ChatMessage = {
                     id: randomUUID(),
                     entityId: compatibleEntity.id,
@@ -613,7 +573,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
                 console.log('No compatible entity found for message:', chatMessage.content);
               }
             }
-            
+
             // Broadcast the original message to all clients
             clients.forEach(client => {
               if (client.readyState === WebSocket.OPEN) {
@@ -639,11 +599,11 @@ export async function registerRoutes(app: Express): Promise<Server> {
     const messageContent = userMessage.toLowerCase();
     const creativeKeywords = ['feel', 'beautiful', 'beauty', 'artistic', 'creative', 'imagination', 'emotion', 'heart', 'soul', 'inspire', 'dream', 'wonder', 'magic', 'art', 'visual', 'aesthetic', 'colorful', 'vibrant'];
     const analyticalKeywords = ['analyze', 'logical', 'pattern', 'structure', 'understand', 'explain', 'how', 'why', 'cause', 'reason', 'data', 'information', 'system', 'process', 'method', 'calculate'];
-    
+
     const creativeScore = creativeKeywords.filter(word => messageContent.includes(word)).length;
     const analyticalScore = analyticalKeywords.filter(word => messageContent.includes(word)).length;
     const isCreativeQuery = creativeScore > analyticalScore;
-    
+
     // Enhanced responses based on query type and entity personality
     const responses = {
       'Luminara': {

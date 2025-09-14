@@ -15,7 +15,7 @@ export default function EcosystemPage() {
   const [chatMessages, setChatMessages] = useState<ChatMessage[]>([]);
   const [selectedEntity, setSelectedEntity] = useState<Entity | null>(null);
   const [viewMode, setViewMode] = useState<'2d' | '3d'>('2d');
-  
+
   const { isConnected, sendChatMessage, lastMessage, connectionStatus } = useWebSocket();
   const { isLoaded: llmLoaded, isLoading: llmLoading, generateResponse, leftHemisphereActivity, rightHemisphereActivity, bridgeActive } = useLLM();
 
@@ -64,7 +64,7 @@ export default function EcosystemPage() {
 
     // Process user input for biochemical signature
     const biochemicalSignature = biochemicalEngine.processUserInput(content);
-    
+
     // Create user message
     const userMessage: ChatMessage = {
       id: crypto.randomUUID(),
@@ -124,12 +124,12 @@ export default function EcosystemPage() {
           leftHemisphere: {
             isLoaded: llmLoaded,
             activity: leftHemisphereActivity,
-            model: 'Gemma 300M'
+            model: 'Gemma 270M'
           },
           rightHemisphere: {
             isLoaded: llmLoaded,
             activity: rightHemisphereActivity,
-            model: 'Gemma 300M'
+            model: 'Gemma 270M'
           },
           bridgeActive
         }}
@@ -193,7 +193,7 @@ export default function EcosystemPage() {
                   <div className="w-3 h-3 rounded-full bg-accent animate-pulse"></div>
                 </div>
                 <p className="text-sm text-muted-foreground mb-4">Live mycorrhizal pathways</p>
-                
+
                 <div className="bg-muted rounded-lg p-4 h-32 relative overflow-hidden">
                   <svg className="absolute inset-0 w-full h-full" viewBox="0 0 200 100">
                     {/* Render network nodes and connections */}
@@ -210,7 +210,7 @@ export default function EcosystemPage() {
                         />
                       );
                     })}
-                    
+
                     {/* Network connections */}
                     {networkConnections.slice(0, 6).map((connection, index) => (
                       <line
@@ -281,7 +281,7 @@ export default function EcosystemPage() {
               {llmLoading && (
                 <div className="flex items-center space-x-3">
                   <div className="w-3 h-3 bg-yellow-500 rounded-full animate-pulse"></div>
-                  <span className="text-sm">Loading Gemma 300M Models...</span>
+                  <span className="text-sm">Loading Gemma 270M Models...</span>
                 </div>
               )}
             </div>

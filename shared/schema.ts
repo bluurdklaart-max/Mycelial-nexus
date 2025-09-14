@@ -136,3 +136,37 @@ export type ChatMessage = {
   biochemicalSignature: Record<BiochemicalSignal, number>;
   timestamp: number;
 };
+
+export interface BiochemicalSignal {
+  trust: number;
+  empathy: number;
+  curiosity: number;
+  joy: number;
+  stress: number;
+  calm: number;
+  logic: number;
+  creativity: number;
+}
+
+export interface LLMResponse {
+  content: string;
+  biochemicalSignature: BiochemicalSignal;
+  hemisphere: 'left' | 'right' | 'bridge';
+  confidence: number;
+  entityId: string;
+  entityName: string;
+}
+
+export interface BiochemicalContext {
+  currentState: BiochemicalSignal;
+  environmentalFactors?: {
+    biome?: string;
+    population?: number;
+    stress_level?: number;
+  };
+  recentInteractions?: Array<{
+    type: string;
+    impact: BiochemicalSignal;
+    timestamp: number;
+  }>;
+}
