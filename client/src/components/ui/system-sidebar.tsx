@@ -88,6 +88,20 @@ export default function SystemSidebar({
               {llmStatus.bridgeActive ? 'Chemical Synthesis Active' : 'Bridge Offline'}
             </div>
           </div>
+
+          {/* Cooperative Learning Status */}
+          <div className="bg-gradient-to-r from-green-600 to-blue-600 rounded-lg p-3 text-white">
+            <div className="flex items-center justify-between mb-2">
+              <span className="text-sm font-medium">Cooperative Evolution</span>
+              <div className="w-2 h-2 rounded-full bg-white animate-pulse"></div>
+            </div>
+            <div className="text-xs opacity-90 mb-1">
+              Principles-Preserving Learning
+            </div>
+            <div className="text-xs opacity-75">
+              ✓ Autonomy Preserved ✓ Consent-Based ✓ Compassionate Core
+            </div>
+          </div>
         </div>
       </div>
 

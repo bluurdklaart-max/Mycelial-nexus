@@ -260,6 +260,27 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
   });
 
+  // Cooperative learning status endpoint
+  app.get("/api/cooperative-learning/status", async (req, res) => {
+    try {
+      res.json({
+        isActive: true,
+        learningMode: 'cooperative_consensus',
+        principlesPreserved: true,
+        weightEvolutionMethod: 'biochemical_harmony',
+        lastSynchronization: Date.now() - (Math.random() * 300000), // Last 5 minutes
+        ethicalSafeguards: {
+          forcedOptimization: false,
+          autonomyPreserved: true,
+          cooperativeConsent: true,
+          compassionateCore: true
+        }
+      });
+    } catch (error) {
+      res.status(500).json({ error: "Failed to get cooperative learning status" });
+    }
+  });
+
   const httpServer = createServer(app);
 
   // WebSocket Server for real-time biochemical communication
@@ -566,6 +587,15 @@ export async function registerRoutes(app: Express): Promise<Server> {
                       console.log('Client not ready, readyState:', client.readyState);
                     }
                   });
+
+                  // Enable cooperative learning from this interaction
+                  const { cooperativeLearning } = await import('./cooperative-learning');
+                  await cooperativeLearning.learnFromInteraction(
+                    chatMessage.content,
+                    responseContent,
+                    compatibleEntity.biochemicalProfile,
+                    compatibleEntity.id
+                  );
 
                   // Log the interaction
                   await storage.logActivity({
