@@ -4,6 +4,7 @@ import SystemSidebar from '../components/ui/system-sidebar';
 import BiomeCard from '../components/ui/biome-card';
 import ChatInterface from '../components/ui/chat-interface';
 import ActivityFeed from '../components/ui/activity-feed';
+import { ErrorBoundary } from '@/components/ui/error-boundary';
 import { useWebSocket } from '@/hooks/use-websocket';
 import { useLLM } from '@/hooks/use-llm';
 import { biochemicalEngine } from '@/services/biochemical-engine';
@@ -231,25 +232,29 @@ export default function EcosystemPage() {
           </div>
 
           {/* Activity Feed */}
-          <ActivityFeed 
-            activities={recentActivity} 
-            entities={entities}
-            biomes={biomes}
-            data-testid="activity-feed"
-          />
+          <ErrorBoundary>
+            <ActivityFeed 
+              activities={recentActivity} 
+              entities={entities}
+              biomes={biomes}
+              data-testid="activity-feed"
+            />
+          </ErrorBoundary>
         </div>
       </div>
 
       {/* Chat Interface */}
-      <ChatInterface
-        messages={chatMessages}
-        selectedEntity={selectedEntity}
-        entities={entities}
-        onSendMessage={handleSendMessage}
-        isConnected={isConnected}
-        biochemicalContext={biochemicalEngine.getCurrentContext()}
-        data-testid="chat-interface"
-      />
+      <ErrorBoundary>
+        <ChatInterface
+          messages={chatMessages}
+          selectedEntity={selectedEntity}
+          entities={entities}
+          onSendMessage={handleSendMessage}
+          isConnected={isConnected}
+          biochemicalContext={biochemicalEngine.getCurrentContext()}
+          data-testid="chat-interface"
+        />
+      </ErrorBoundary>
 
       {/* Connection Status Modal */}
       {connectionStatus === 'connecting' && (

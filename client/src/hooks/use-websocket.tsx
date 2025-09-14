@@ -27,6 +27,7 @@ export function useWebSocket(): UseWebSocketReturn {
     const wsUrl = `${protocol}//${window.location.host}/ws`;
     
     try {
+      console.log('Attempting WebSocket connection to:', wsUrl);
       const ws = new WebSocket(wsUrl);
       wsRef.current = ws;
 
@@ -59,6 +60,8 @@ export function useWebSocket(): UseWebSocketReturn {
       ws.onerror = (error) => {
         setConnectionStatus('error');
         console.error('WebSocket error:', error);
+        console.error('WebSocket readyState:', ws.readyState);
+        console.error('WebSocket URL:', wsUrl);
       };
     } catch (error) {
       setConnectionStatus('error');

@@ -418,7 +418,7 @@ export class MemStorage implements IStorage {
     const entry: WisdomEntry = {
       ...insertEntry,
       id,
-      insights: insertEntry.insights,
+      insights: Array.isArray(insertEntry.insights) ? insertEntry.insights : [],
       accessCount: insertEntry.accessCount ?? 0,
       resonanceScore: insertEntry.resonanceScore ?? 0,
       createdAt: new Date()

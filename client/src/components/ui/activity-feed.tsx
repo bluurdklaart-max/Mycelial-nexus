@@ -1,7 +1,7 @@
 import { useState, useEffect } from 'react';
 import { ScrollArea } from '@/components/ui/scroll-area';
 import { Badge } from '@/components/ui/badge';
-import { BiochemicalIndicator } from './biochemical-indicator';
+import { BiochemicalIndicator } from '@/components/ui/biochemical-indicator';
 import type { ActivityLog, Entity, Biome, BiochemicalSignal } from '@/types/ecosystem';
 
 interface ActivityFeedProps {
@@ -13,15 +13,20 @@ interface ActivityFeedProps {
 export default function ActivityFeed({ activities, entities, biomes }: ActivityFeedProps) {
   const [expandedActivity, setExpandedActivity] = useState<string | null>(null);
 
+  // Handle empty or invalid data gracefully
+  const safeActivities = Array.isArray(activities) ? activities : [];
+  const safeEntities = Array.isArray(entities) ? entities : [];
+  const safeBiomes = Array.isArray(biomes) ? biomes : [];
+
   const getEntityName = (entityId: string | null): string => {
     if (!entityId) return 'System';
-    const entity = entities.find(e => e.id === entityId);
+    const entity = safeEntities.find(e => e.id === entityId);
     return entity?.name || 'Unknown Entity';
   };
 
   const getBiomeName = (biomeId: string | null): string => {
     if (!biomeId) return '';
-    const biome = biomes.find(b => b.id === biomeId);
+    const biome = safeBiomes.find(b => b.id === biomeId);
     return biome?.name || 'Unknown Biome';
   };
 
@@ -185,14 +190,14 @@ export default function ActivityFeed({ activities, entities, biomes }: ActivityF
 
       <ScrollArea className="max-h-80">
         <div className="space-y-3">
-          {activities.length === 0 && (
+          {safeActivities.length === 0 && (
             <div className="text-center text-muted-foreground py-8">
               <p className="text-sm">No recent activity.</p>
               <p className="text-xs mt-2">The ecosystem is in a peaceful state.</p>
             </div>
           )}
 
-          {activities.map((activity) => {
+          {safeActivities.map((activity) => {
             const dominantImpact = getDominantImpact(activity.biochemicalImpact);
             const isExpanded = expandedActivity === activity.id;
             const hasSignificantImpact = Object.values(activity.biochemicalImpact).some(v => Math.abs(v) > 0.02);
@@ -276,25 +281,25 @@ export default function ActivityFeed({ activities, entities, biomes }: ActivityF
       </ScrollArea>
 
       {/* Activity Statistics */}
-      {activities.length > 0 && (
+      {safeActivities.length > 0 && (
         <div className="mt-4 pt-4 border-t border-border">
           <div className="grid grid-cols-3 gap-4 text-center">
             <div>
               <div className="text-sm font-mono text-primary">
-                {activities.length}
+                {safeActivities.length}
               </div>
               <div className="text-xs text-muted-foreground">Total Events</div>
             </div>
             <div>
               <div className="text-sm font-mono text-accent">
-                {new Set(activities.map(a => a.entityId).filter(Boolean)).size}
+                {new Set(safeActivities.map(a => a.entityId).filter(Boolean)).size}
               </div>
               <div className="text-xs text-muted-foreground">Active Entities</div>
             </div>
             <div>
               <div className="text-sm font-mono text-biochemical-joy">
-                {activities.filter(a => 
-                  Object.values(a.biochemicalImpact).some(v => v > 0)
+                {safeActivities.filter(a => 
+                  Object.values(a.biochemicalImpact || {}).some(v => v > 0)
                 ).length}
               </div>
               <div className="text-xs text-muted-foreground">Positive Impact</div>

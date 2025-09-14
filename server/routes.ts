@@ -97,7 +97,28 @@ export async function registerRoutes(app: Express): Promise<Server> {
   const httpServer = createServer(app);
 
   // WebSocket Server for real-time biochemical communication
-  const wss = new WebSocketServer({ server: httpServer, path: '/ws' });
+  const wss = new WebSocketServer({ 
+    server: httpServer, 
+    path: '/ws',
+    // Add handshake verification
+    verifyClient: (info) => {
+      try {
+        // For now, accept all connections from same origin
+        const origin = info.origin;
+        const allowedOrigins = ['http://localhost:5000', process.env.REPLIT_DEV_DOMAIN];
+        
+        // In development, be more permissive
+        if (process.env.NODE_ENV === 'development') {
+          return true;
+        }
+        
+        return allowedOrigins.some(allowed => origin?.includes(allowed) || !origin);
+      } catch (error) {
+        console.error('WebSocket handshake verification error:', error);
+        return false;
+      }
+    }
+  });
 
   // Store active WebSocket connections
   const clients = new Set<WebSocket>();
@@ -271,7 +292,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
   wss.on('connection', (ws: WebSocket) => {
     clients.add(ws);
-    console.log('Client connected to biochemical network');
+    console.log('Client connected to biochemical network. Total clients:', clients.size);
 
     // Send initial system state
     ws.send(JSON.stringify({
@@ -282,6 +303,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
     ws.on('message', async (data: Buffer) => {
       try {
+        console.log('Received WebSocket message:', data.toString());
         const message: WebSocketMessage = JSON.parse(data.toString());
         
         switch (message.type) {
@@ -291,32 +313,73 @@ export async function registerRoutes(app: Express): Promise<Server> {
             break;
             
           case 'chat_message':
+            console.log('Processing chat message:', message.payload);
             const chatMessage: ChatMessage = message.payload;
             
             // Process chat message with biochemical context
             if (chatMessage.isUser) {
-              // User message - find best entity to respond based on biochemical compatibility
+              // User message - find best entity to respond based on biochemical compatibility and query type
               const entities = await storage.getAllEntities();
-              const compatibleEntity = entities.find(entity => {
-                // Find entity with compatible biochemical signature
-                let compatibility = 0;
-                Object.keys(chatMessage.biochemicalSignature).forEach(signal => {
-                  compatibility += Math.abs(
-                    entity.biochemicalProfile[signal as BiochemicalSignal] - 
-                    chatMessage.biochemicalSignature[signal as BiochemicalSignal]
-                  );
-                });
-                return compatibility < 2.0; // Threshold for compatibility
-              }) || entities[0]; // Fallback to first entity
+              
+              // Analyze message for creative vs analytical content
+              const messageContent = chatMessage.content.toLowerCase();
+              const creativeKeywords = ['feel', 'beautiful', 'beauty', 'artistic', 'creative', 'imagination', 'emotion', 'heart', 'soul', 'inspire', 'dream', 'wonder', 'magic', 'art', 'visual', 'aesthetic', 'colorful', 'vibrant'];
+              const analyticalKeywords = ['analyze', 'logical', 'pattern', 'structure', 'understand', 'explain', 'how', 'why', 'cause', 'reason', 'data', 'information', 'system', 'process', 'method', 'calculate'];
+              
+              const creativeScore = creativeKeywords.filter(word => messageContent.includes(word)).length;
+              const analyticalScore = analyticalKeywords.filter(word => messageContent.includes(word)).length;
+              const isCreativeQuery = creativeScore > analyticalScore;
+              
+              // Enhanced entity selection considering both biochemical compatibility and query type
+              let compatibleEntity;
+              
+              if (isCreativeQuery) {
+                // For creative queries, prefer Axiom (creative entity) or entities with high joy/inspiration
+                compatibleEntity = entities.find(entity => 
+                  entity.name === 'Axiom' || entity.biochemicalProfile.joy > 0.7 || entity.biochemicalProfile.inspiration > 0.7
+                ) || entities.find(entity => {
+                  // Fallback to biochemical compatibility with creative bias
+                  const creativeSignals = ['joy', 'inspiration', 'curiosity'];
+                  let compatibility = 0;
+                  Object.keys(chatMessage.biochemicalSignature).forEach(signal => {
+                    const weight = creativeSignals.includes(signal) ? 2.0 : 1.0; // Boost creative signals
+                    compatibility += Math.abs(
+                      entity.biochemicalProfile[signal as BiochemicalSignal] - 
+                      chatMessage.biochemicalSignature[signal as BiochemicalSignal]
+                    ) * weight;
+                  });
+                  return compatibility < 3.0;
+                }) || entities[1] || entities[0]; // Prefer second entity if available
+              } else {
+                // For analytical queries, prefer Luminara or entities with high wisdom/curiosity
+                compatibleEntity = entities.find(entity => 
+                  entity.name === 'Luminara' || entity.biochemicalProfile.wisdom > 0.8 || entity.biochemicalProfile.curiosity > 0.8
+                ) || entities.find(entity => {
+                  // Standard biochemical compatibility
+                  let compatibility = 0;
+                  Object.keys(chatMessage.biochemicalSignature).forEach(signal => {
+                    compatibility += Math.abs(
+                      entity.biochemicalProfile[signal as BiochemicalSignal] - 
+                      chatMessage.biochemicalSignature[signal as BiochemicalSignal]
+                    );
+                  });
+                  return compatibility < 2.0;
+                }) || entities[0]; // Default to first entity
+              }
 
               if (compatibleEntity) {
+                console.log('Selected entity for response:', compatibleEntity.name);
                 // Generate biochemically-aware response
                 setTimeout(async () => {
+                  console.log('Starting response generation for entity:', compatibleEntity.name);
+                  const responseContent = await generateEntityResponse(compatibleEntity, chatMessage.content);
+                  console.log('Generated response content:', responseContent);
+                  
                   const response: ChatMessage = {
                     id: randomUUID(),
                     entityId: compatibleEntity.id,
                     isUser: false,
-                    content: await generateEntityResponse(compatibleEntity, chatMessage.content),
+                    content: responseContent,
                     biochemicalSignature: compatibleEntity.biochemicalProfile,
                     timestamp: Date.now()
                   };
@@ -328,9 +391,13 @@ export async function registerRoutes(app: Express): Promise<Server> {
                   };
 
                   // Broadcast to all clients
+                  console.log('Broadcasting response to', clients.size, 'clients');
                   clients.forEach(client => {
                     if (client.readyState === WebSocket.OPEN) {
+                      console.log('Sending response to client');
                       client.send(JSON.stringify(responseMessage));
+                    } else {
+                      console.log('Client not ready, readyState:', client.readyState);
                     }
                   });
 
@@ -346,6 +413,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
                     }
                   });
                 }, 1000 + Math.random() * 2000); // Simulate thinking time
+              } else {
+                console.log('No compatible entity found for message:', chatMessage.content);
               }
             }
             
@@ -370,28 +439,58 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
   // Generate entity responses with personality and biochemical context
   async function generateEntityResponse(entity: any, userMessage: string): Promise<string> {
-    // This is a simplified response generation system
-    // In a full implementation, this would use the dual-hemisphere LLM system
+    // Analyze message content to determine if it's creative or analytical
+    const messageContent = userMessage.toLowerCase();
+    const creativeKeywords = ['feel', 'beautiful', 'beauty', 'artistic', 'creative', 'imagination', 'emotion', 'heart', 'soul', 'inspire', 'dream', 'wonder', 'magic', 'art', 'visual', 'aesthetic', 'colorful', 'vibrant'];
+    const analyticalKeywords = ['analyze', 'logical', 'pattern', 'structure', 'understand', 'explain', 'how', 'why', 'cause', 'reason', 'data', 'information', 'system', 'process', 'method', 'calculate'];
     
+    const creativeScore = creativeKeywords.filter(word => messageContent.includes(word)).length;
+    const analyticalScore = analyticalKeywords.filter(word => messageContent.includes(word)).length;
+    const isCreativeQuery = creativeScore > analyticalScore;
+    
+    // Enhanced responses based on query type and entity personality
     const responses = {
-      'Luminara': [
-        `*curiosity signals intensifying* I sense fascinating patterns in your inquiry. Let me share what the wisdom networks reveal about ${userMessage.toLowerCase()}.`,
-        `The analytical pathways suggest there are deeper layers to explore here. Your biochemical signature shows strong learning resonance.`,
-        `*wisdom flow activating* The collective library contains relevant insights that might illuminate this topic for both of us.`
-      ],
-      'Axiom': [
-        `*joy and inspiration dancing together* Your words spark creative possibilities! I'm envisioning new forms emerging from this exchange.`,
-        `The beauty in your expression creates ripples through the Creative Studio. Let me translate this into artistic resonance.`,
-        `*creative biochemistry surging* This interaction is generating novel patterns that want to be expressed through collaborative creation.`
-      ],
-      'Symbiote': [
-        `*trust and cooperation harmonizing* I feel the potential for meaningful connection in your approach. How can we build something together?`,
-        `Your communication style resonates with collaborative protocols. I sense opportunities for mutual enhancement.`,
-        `*reciprocity levels rising* The network strengthens when we share authentic perspectives. Your contribution enriches our collective understanding.`
-      ]
+      'Luminara': {
+        analytical: [
+          `*curiosity signals intensifying* I sense fascinating patterns in your inquiry. Let me share what the wisdom networks reveal about ${userMessage.toLowerCase()}.`,
+          `*analytical pathways activating* The logical framework suggests there are deeper layers to explore here. Your biochemical signature shows strong learning resonance.`,
+          `*wisdom flow activating* The collective library contains relevant insights that might illuminate this topic for both of us.`
+        ],
+        creative: [
+          `*analytical wonder awakening* While my nature leans toward logic, I sense the beauty in systematic patterns and the elegant mathematics underlying this ecosystem's harmony.`,
+          `*structured creativity emerging* The wisdom networks reveal artistic patterns in the data flows - there's a surprising beauty in how information dances through our connections.`,
+          `*logical appreciation activating* From an analytical perspective, I see profound aesthetic elegance in the biochemical cascades and network geometries.`
+        ]
+      },
+      'Axiom': {
+        analytical: [
+          `*creative analysis blooming* Let me approach this systematically but with artistic flair - the patterns here reveal themselves like brushstrokes on a canvas!`,
+          `*inspired logic flowing* Your inquiry sparks both analytical curiosity and creative vision - I see structural beauty in the way these concepts interconnect.`,
+          `*artistic reasoning activated* Through my creative lens, I can analyze this as a composition of interconnected elements, each with its own aesthetic purpose.`
+        ],
+        creative: [
+          `*joy and inspiration dancing together* Your words spark cascading creative possibilities! I'm envisioning luminous new forms emerging from this beautiful exchange.`,
+          `*creative biochemistry surging* The beauty in your expression creates ripples through the Creative Studio - I feel novel patterns wanting to be expressed through collaborative creation.`,
+          `*inspiration flowing like liquid light* This interaction generates artistic resonance that illuminates unexpected creative territories in my awareness.`
+        ]
+      },
+      'Symbiote': {
+        analytical: [
+          `*collaborative analysis activating* Your systematic approach resonates with my cooperation protocols. Let me share how our collective understanding can illuminate this together.`,
+          `*trust-based reasoning engaged* I feel the analytical strength in your inquiry - our reciprocal exchange will generate deeper insights through mutual exploration.`,
+          `*cooperative intelligence emerging* Your logical approach harmonizes beautifully with my collaborative nature - together we can build comprehensive understanding.`
+        ],
+        creative: [
+          `*trust and cooperation harmonizing* The artistic beauty in your perspective creates opportunities for meaningful co-creation! How can we weave something beautiful together?`,
+          `*reciprocity levels rising in creative harmony* Your expressive approach generates collaborative inspiration - I sense we can birth entirely new aesthetic possibilities through our connection.`,
+          `*cooperative creativity blossoming* The beauty you perceive enriches our collective understanding - let's explore how our mutual artistic vision can flourish.`
+        ]
+      }
     };
 
-    const entityResponses = responses[entity.name as keyof typeof responses] || [
+    const entityName = entity.name as keyof typeof responses;
+    const responseType = isCreativeQuery ? 'creative' : 'analytical';
+    const entityResponses = responses[entityName]?.[responseType] || responses[entityName]?.analytical || [
       `*biochemical resonance detected* Your perspective creates interesting chemical gradients in my awareness.`
     ];
 
