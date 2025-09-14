@@ -1,127 +1,218 @@
-import { useState, useEffect, useRef, useCallback } from 'react';
-import type { WebSocketMessage, ChatMessage } from '@shared/schema';
 
-interface UseWebSocketReturn {
+import { useState, useEffect, useRef, useCallback } from 'react';
+import type { WebSocketMessage, ChatMessage, BiochemicalSignal } from '@shared/schema';
+
+interface WebSocketState {
   isConnected: boolean;
-  sendMessage: (message: WebSocketMessage) => void;
-  sendChatMessage: (content: string, biochemicalSignature: Record<string, number>) => void;
   lastMessage: WebSocketMessage | null;
   connectionStatus: 'connecting' | 'connected' | 'disconnected' | 'error';
+  error: string | null;
 }
 
-export function useWebSocket(): UseWebSocketReturn {
-  const [isConnected, setIsConnected] = useState(false);
-  const [lastMessage, setLastMessage] = useState<WebSocketMessage | null>(null);
-  const [connectionStatus, setConnectionStatus] = useState<'connecting' | 'connected' | 'disconnected' | 'error'>('disconnected');
+interface UseWebSocketReturn extends WebSocketState {
+  sendMessage: (message: WebSocketMessage) => boolean;
+  sendChatMessage: (message: ChatMessage) => boolean;
+  sendBiochemicalSignal: (signal: BiochemicalSignal, intensity: number, sourceEntityId?: string, targetEntityId?: string) => boolean;
+  reconnect: () => void;
+  disconnect: () => void;
+}
+
+export function useWebSocket(url?: string): UseWebSocketReturn {
+  const [state, setState] = useState<WebSocketState>({
+    isConnected: false,
+    lastMessage: null,
+    connectionStatus: 'disconnected',
+    error: null
+  });
+
   const wsRef = useRef<WebSocket | null>(null);
-  const reconnectTimeoutRef = useRef<NodeJS.Timeout>();
+  const reconnectTimeoutRef = useRef<NodeJS.Timeout | null>(null);
+  const reconnectAttemptsRef = useRef(0);
+  const maxReconnectAttempts = 10;
+  const reconnectInterval = 3000;
+
+  // Determine WebSocket URL
+  const wsUrl = url || (() => {
+    const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+    return `${protocol}//${window.location.host}/ws`;
+  })();
 
   const connect = useCallback(() => {
-    if (wsRef.current?.readyState === WebSocket.OPEN) {
+    if (wsRef.current?.readyState === WebSocket.CONNECTING || 
+        wsRef.current?.readyState === WebSocket.OPEN) {
       return;
     }
 
-    setConnectionStatus('connecting');
-    
-    const protocol = window.location.protocol === "https:" ? "wss:" : "ws:";
-    const wsUrl = `${protocol}//${window.location.host}/ws`;
-    
+    setState(prev => ({ 
+      ...prev, 
+      connectionStatus: 'connecting', 
+      error: null 
+    }));
+
     try {
       console.log('Attempting WebSocket connection to:', wsUrl);
       const ws = new WebSocket(wsUrl);
       wsRef.current = ws;
 
       ws.onopen = () => {
-        setIsConnected(true);
-        setConnectionStatus('connected');
         console.log('Connected to Mycelial AI biochemical network');
+        setState(prev => ({
+          ...prev,
+          isConnected: true,
+          connectionStatus: 'connected',
+          error: null
+        }));
+        reconnectAttemptsRef.current = 0;
       };
 
       ws.onmessage = (event) => {
         try {
           const message: WebSocketMessage = JSON.parse(event.data);
-          setLastMessage(message);
+          setState(prev => ({
+            ...prev,
+            lastMessage: message
+          }));
         } catch (error) {
-          console.error('Error parsing WebSocket message:', error);
+          console.error('Failed to parse WebSocket message:', error);
         }
       };
 
-      ws.onclose = () => {
-        setIsConnected(false);
-        setConnectionStatus('disconnected');
-        console.log('Disconnected from biochemical network');
-        
-        // Attempt to reconnect after 3 seconds
-        reconnectTimeoutRef.current = setTimeout(() => {
-          connect();
-        }, 3000);
+      ws.onclose = (event) => {
+        console.log('WebSocket connection closed:', event.code, event.reason);
+        setState(prev => ({
+          ...prev,
+          isConnected: false,
+          connectionStatus: 'disconnected'
+        }));
+        wsRef.current = null;
+
+        // Attempt to reconnect unless it was a manual disconnect
+        if (event.code !== 1000 && reconnectAttemptsRef.current < maxReconnectAttempts) {
+          reconnectAttemptsRef.current += 1;
+          console.log(`Attempting to reconnect (${reconnectAttemptsRef.current}/${maxReconnectAttempts})...`);
+          
+          reconnectTimeoutRef.current = setTimeout(() => {
+            connect();
+          }, reconnectInterval * reconnectAttemptsRef.current);
+        }
       };
 
       ws.onerror = (error) => {
-        setConnectionStatus('error');
         console.error('WebSocket error:', error);
-        console.error('WebSocket readyState:', ws.readyState);
-        console.error('WebSocket URL:', wsUrl);
+        setState(prev => ({
+          ...prev,
+          connectionStatus: 'error',
+          error: 'Connection error occurred'
+        }));
       };
+
     } catch (error) {
-      setConnectionStatus('error');
       console.error('Failed to create WebSocket connection:', error);
+      setState(prev => ({
+        ...prev,
+        connectionStatus: 'error',
+        error: `Failed to connect: ${error}`
+      }));
     }
-  }, []);
+  }, [wsUrl]);
 
   const disconnect = useCallback(() => {
     if (reconnectTimeoutRef.current) {
       clearTimeout(reconnectTimeoutRef.current);
+      reconnectTimeoutRef.current = null;
     }
     
     if (wsRef.current) {
-      wsRef.current.close();
+      wsRef.current.close(1000, 'Manual disconnect');
       wsRef.current = null;
     }
     
-    setIsConnected(false);
-    setConnectionStatus('disconnected');
+    setState(prev => ({
+      ...prev,
+      isConnected: false,
+      connectionStatus: 'disconnected',
+      error: null
+    }));
   }, []);
 
-  const sendMessage = useCallback((message: WebSocketMessage) => {
+  const sendMessage = useCallback((message: WebSocketMessage): boolean => {
     if (wsRef.current?.readyState === WebSocket.OPEN) {
-      wsRef.current.send(JSON.stringify(message));
-    } else {
-      console.warn('WebSocket not connected, cannot send message');
+      try {
+        wsRef.current.send(JSON.stringify(message));
+        return true;
+      } catch (error) {
+        console.error('Failed to send WebSocket message:', error);
+        return false;
+      }
     }
+    return false;
   }, []);
 
-  const sendChatMessage = useCallback((content: string, biochemicalSignature: Record<string, number>) => {
-    const chatMessage: ChatMessage = {
-      id: crypto.randomUUID(),
-      isUser: true,
-      content,
-      biochemicalSignature,
-      timestamp: Date.now()
-    };
-
-    const message: WebSocketMessage = {
+  const sendChatMessage = useCallback((message: ChatMessage): boolean => {
+    return sendMessage({
       type: 'chat_message',
-      payload: chatMessage,
+      payload: message,
       timestamp: Date.now()
-    };
-
-    sendMessage(message);
+    });
   }, [sendMessage]);
 
+  const sendBiochemicalSignal = useCallback((
+    signal: BiochemicalSignal, 
+    intensity: number, 
+    sourceEntityId?: string, 
+    targetEntityId?: string
+  ): boolean => {
+    return sendMessage({
+      type: 'biochemical_signal',
+      payload: {
+        signal,
+        intensity,
+        sourceEntityId,
+        targetEntityId
+      },
+      timestamp: Date.now()
+    });
+  }, [sendMessage]);
+
+  const reconnect = useCallback(() => {
+    disconnect();
+    setTimeout(connect, 1000);
+  }, [connect, disconnect]);
+
+  // Initialize connection on mount
   useEffect(() => {
     connect();
-    
+
     return () => {
       disconnect();
     };
   }, [connect, disconnect]);
 
+  // Ping-pong heartbeat to maintain connection
+  useEffect(() => {
+    if (!state.isConnected) return;
+
+    const heartbeat = setInterval(() => {
+      if (wsRef.current?.readyState === WebSocket.OPEN) {
+        sendMessage({
+          type: 'system_status',
+          payload: { ping: true },
+          timestamp: Date.now()
+        });
+      }
+    }, 30000); // Send heartbeat every 30 seconds
+
+    return () => clearInterval(heartbeat);
+  }, [state.isConnected, sendMessage]);
+
   return {
-    isConnected,
+    ...state,
     sendMessage,
     sendChatMessage,
-    lastMessage,
-    connectionStatus
+    sendBiochemicalSignal,
+    reconnect,
+    disconnect
   };
 }
+
+export default useWebSocket;

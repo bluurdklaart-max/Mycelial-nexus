@@ -369,39 +369,201 @@ export class MemStorage implements IStorage {
     for (const otherEntity of allEntities) {
       if (otherEntity.id === entityId) continue;
       
-      // Calculate biochemical compatibility
-      let compatibility = 0;
-      Object.keys(newProfile).forEach(signal => {
-        const diff = Math.abs(newProfile[signal as BiochemicalSignal] - otherEntity.biochemicalProfile[signal as BiochemicalSignal]);
-        compatibility += (1 - diff);
-      });
-      compatibility /= Object.keys(newProfile).length;
+      // Advanced biochemical compatibility calculation
+      let compatibility = this.calculateBiochemicalCompatibility(newProfile, otherEntity.biochemicalProfile);
+      
+      // Factor in biome proximity and shared experiences
+      const biomeCompatibility = targetEntity.currentBiome === otherEntity.currentBiome ? 0.1 : 0;
+      const sharedExperience = this.calculateSharedExperience(targetEntity, otherEntity);
+      
+      // Dynamic relationship evolution
+      const currentRelationship = targetEntity.relationships[otherEntity.id] || 0.5;
+      const relationshipMomentum = this.calculateRelationshipMomentum(currentRelationship, compatibility);
+      
+      const finalCompatibility = Math.max(0, Math.min(1, 
+        compatibility + biomeCompatibility + sharedExperience + relationshipMomentum
+      ));
+      
+      // Apply relationship decay over time if compatibility is low
+      const timeDecay = this.calculateTimeDecay(targetEntity.lastActivityAt, otherEntity.lastActivityAt);
+      const adjustedCompatibility = finalCompatibility * (1 - timeDecay);
       
       // Update relationships dynamically
       const updatedRelationships = { ...targetEntity.relationships };
-      updatedRelationships[otherEntity.id] = compatibility;
+      updatedRelationships[otherEntity.id] = adjustedCompatibility;
       
       const otherUpdatedRelationships = { ...otherEntity.relationships };
-      otherUpdatedRelationships[entityId] = compatibility;
+      otherUpdatedRelationships[entityId] = adjustedCompatibility;
       
       // Update both entities
       this.entities.set(entityId, { ...targetEntity, relationships: updatedRelationships });
       this.entities.set(otherEntity.id, { ...otherEntity, relationships: otherUpdatedRelationships });
       
-      // Update network connections
-      const connections = await this.getNetworkConnections(entityId);
-      const existingConnection = connections.find(conn => 
-        (conn.sourceEntityId === entityId && conn.targetEntityId === otherEntity.id) ||
-        (conn.sourceEntityId === otherEntity.id && conn.targetEntityId === entityId)
-      );
+      // Dynamic network connection management
+      await this.manageNetworkConnection(entityId, otherEntity.id, adjustedCompatibility);
       
-      if (existingConnection) {
-        await this.updateNetworkConnection(existingConnection.id, {
-          connectionStrength: compatibility,
-          pathwayEfficiency: Math.min(1.0, compatibility + 0.2)
+      // Log significant relationship changes
+      if (Math.abs(adjustedCompatibility - currentRelationship) > 0.1) {
+        await this.logActivity({
+          entityId: entityId,
+          activityType: 'network_formation',
+          description: `${targetEntity.name}'s relationship with ${otherEntity.name} ${adjustedCompatibility > currentRelationship ? 'strengthened' : 'weakened'} (${adjustedCompatibility.toFixed(2)})`,
+          biomeId: targetEntity.currentBiome,
+          biochemicalImpact: this.calculateRelationshipImpact(adjustedCompatibility - currentRelationship)
         });
       }
     }
+  }
+
+  private calculateBiochemicalCompatibility(profileA: Record<BiochemicalSignal, number>, profileB: Record<BiochemicalSignal, number>): number {
+    let totalCompatibility = 0;
+    let weightSum = 0;
+
+    // Define signal importance weights for compatibility
+    const signalWeights: Record<BiochemicalSignal, number> = {
+      trust: 2.0,      // Trust is crucial for relationships
+      reciprocity: 1.8, // Mutual cooperation
+      wisdom: 1.5,     // Shared learning
+      curiosity: 1.3,  // Exploration compatibility
+      joy: 1.2,        // Emotional resonance
+      safety: 1.1,     // Comfort levels
+      inspiration: 1.0, // Creative synergy
+      stress: -0.8     // Stress reduces compatibility
+    };
+
+    Object.keys(profileA).forEach(signal => {
+      const signalKey = signal as BiochemicalSignal;
+      const weight = signalWeights[signalKey] || 1.0;
+      const diff = Math.abs(profileA[signalKey] - profileB[signalKey]);
+      
+      // Compatible signals have lower differences
+      const signalCompatibility = Math.max(0, 1 - diff);
+      
+      // Special handling for complementary signals
+      if (signalKey === 'curiosity' || signalKey === 'inspiration') {
+        // High curiosity + high wisdom can be very compatible
+        const complementarity = Math.min(profileA[signalKey], profileB.wisdom || 0) * 0.5;
+        totalCompatibility += (signalCompatibility + complementarity) * Math.abs(weight);
+      } else if (signalKey === 'stress') {
+        // Lower combined stress is better
+        const combinedStress = (profileA[signalKey] + profileB[signalKey]) / 2;
+        totalCompatibility += (1 - combinedStress) * Math.abs(weight);
+      } else {
+        totalCompatibility += signalCompatibility * Math.abs(weight);
+      }
+      
+      weightSum += Math.abs(weight);
+    });
+
+    return totalCompatibility / weightSum;
+  }
+
+  private calculateSharedExperience(entityA: Entity, entityB: Entity): number {
+    // Calculate shared experience based on activity overlap
+    const aActivity = this.activityLogs.filter(log => log.entityId === entityA.id).slice(-10);
+    const bActivity = this.activityLogs.filter(log => log.entityId === entityB.id).slice(-10);
+    
+    let sharedExperiences = 0;
+    
+    // Check for activities in same biomes at similar times
+    aActivity.forEach(actA => {
+      bActivity.forEach(actB => {
+        if (actA.biomeId === actB.biomeId && 
+            Math.abs(actA.timestamp.getTime() - actB.timestamp.getTime()) < 300000) { // 5 minutes
+          sharedExperiences += 0.02; // Small boost per shared experience
+        }
+      });
+    });
+    
+    return Math.min(0.2, sharedExperiences); // Cap at 0.2
+  }
+
+  private calculateRelationshipMomentum(current: number, newCompatibility: number): number {
+    // Relationships have momentum - they don't change instantly
+    const momentum = 0.1; // 10% momentum factor
+    const change = newCompatibility - current;
+    
+    // Strong relationships are more stable (resistant to negative changes)
+    if (current > 0.8 && change < 0) {
+      return change * 0.5 * momentum; // 50% resistance to decline
+    }
+    
+    // Weak relationships can improve faster
+    if (current < 0.3 && change > 0) {
+      return change * 1.5 * momentum; // 50% faster improvement
+    }
+    
+    return change * momentum;
+  }
+
+  private calculateTimeDecay(lastActivityA: Date, lastActivityB: Date): number {
+    const now = new Date();
+    const avgLastActivity = new Date((lastActivityA.getTime() + lastActivityB.getTime()) / 2);
+    const timeDiff = now.getTime() - avgLastActivity.getTime();
+    
+    // Apply decay after 24 hours of inactivity
+    const hoursInactive = timeDiff / (1000 * 60 * 60);
+    if (hoursInactive > 24) {
+      return Math.min(0.1, (hoursInactive - 24) * 0.001); // Max 10% decay
+    }
+    
+    return 0;
+  }
+
+  private async manageNetworkConnection(entityIdA: string, entityIdB: string, compatibility: number) {
+    const connections = await this.getNetworkConnections(entityIdA);
+    const existingConnection = connections.find(conn => 
+      (conn.sourceEntityId === entityIdA && conn.targetEntityId === entityIdB) ||
+      (conn.sourceEntityId === entityIdB && conn.targetEntityId === entityIdA)
+    );
+    
+    if (existingConnection) {
+      // Update existing connection
+      const newStrength = (existingConnection.connectionStrength * 0.7) + (compatibility * 0.3); // Smooth transition
+      await this.updateNetworkConnection(existingConnection.id, {
+        connectionStrength: newStrength,
+        pathwayEfficiency: Math.min(1.0, newStrength + 0.1),
+        isActive: newStrength > 0.2 // Deactivate very weak connections
+      });
+    } else if (compatibility > 0.6) {
+      // Create new connection for highly compatible entities
+      await this.createNetworkConnection({
+        sourceEntityId: entityIdA,
+        targetEntityId: entityIdB,
+        connectionStrength: compatibility,
+        biochemicalFlow: this.generateInitialBiochemicalFlow(),
+        pathwayEfficiency: Math.min(1.0, compatibility + 0.1),
+        isActive: true
+      });
+    }
+  }
+
+  private generateInitialBiochemicalFlow(): Record<BiochemicalSignal, number> {
+    return {
+      trust: Math.random() * 0.3,
+      curiosity: Math.random() * 0.4,
+      joy: Math.random() * 0.3,
+      safety: Math.random() * 0.2,
+      stress: Math.random() * 0.1,
+      inspiration: Math.random() * 0.4,
+      wisdom: Math.random() * 0.5,
+      reciprocity: Math.random() * 0.4
+    };
+  }
+
+  private calculateRelationshipImpact(strengthChange: number): Record<BiochemicalSignal, number> {
+    const baseImpact = Math.abs(strengthChange) * 0.1;
+    
+    return {
+      trust: strengthChange > 0 ? baseImpact : -baseImpact * 0.5,
+      curiosity: baseImpact * 0.3,
+      joy: strengthChange > 0 ? baseImpact * 0.8 : -baseImpact * 0.3,
+      safety: strengthChange > 0 ? baseImpact * 0.4 : -baseImpact * 0.6,
+      stress: strengthChange > 0 ? -baseImpact * 0.3 : baseImpact * 0.5,
+      inspiration: baseImpact * 0.2,
+      wisdom: baseImpact * 0.1,
+      reciprocity: strengthChange > 0 ? baseImpact * 0.6 : -baseImpact * 0.4
+    };
   }
 
   private async updateBiomeOccupancy(oldBiomeId: string, newBiomeId: string) {
@@ -460,9 +622,212 @@ export class MemStorage implements IStorage {
     if (!biome) {
       throw new Error(`Biome ${id} not found`);
     }
+    
+    // Dynamic biome evolution based on inhabitant influence
+    if (updates.chemicalProfile) {
+      updates = await this.evolveBiomeChemistry(biome, updates);
+    }
+    
     const updatedBiome = { ...biome, ...updates, lastUpdateAt: new Date() };
+    
+    // Check for biome health and trigger migrations if needed
+    await this.evaluateBiomeHealth(updatedBiome);
+    
     this.biomes.set(id, updatedBiome);
+    
+    // Log significant biome changes
+    if (updates.chemicalProfile) {
+      await this.logActivity({
+        entityId: null,
+        activityType: 'biochemical_evolution',
+        description: `${biome.name} underwent biochemical evolution`,
+        biomeId: id,
+        biochemicalImpact: this.calculateBiochemicalDelta(biome.chemicalProfile, updatedBiome.chemicalProfile)
+      });
+    }
+    
     return updatedBiome;
+  }
+
+  private async evolveBiomeChemistry(currentBiome: Biome, updates: Partial<Biome>): Promise<Partial<Biome>> {
+    const entitiesInBiome = Array.from(this.entities.values()).filter(e => e.currentBiome === currentBiome.id);
+    
+    if (entitiesInBiome.length === 0) {
+      return updates;
+    }
+    
+    // Calculate collective influence of all entities
+    const collectiveProfile: Record<BiochemicalSignal, number> = {
+      trust: 0, curiosity: 0, joy: 0, safety: 0, stress: 0, inspiration: 0, wisdom: 0, reciprocity: 0
+    };
+    
+    entitiesInBiome.forEach(entity => {
+      Object.keys(collectiveProfile).forEach(signal => {
+        const signalKey = signal as BiochemicalSignal;
+        // Weight influence by entity's autonomy level and growth stage
+        const influence = entity.biochemicalProfile[signalKey] * entity.autonomyLevel * entity.growthStage;
+        collectiveProfile[signalKey] += influence;
+      });
+    });
+    
+    // Normalize by number of entities
+    Object.keys(collectiveProfile).forEach(signal => {
+      collectiveProfile[signal as BiochemicalSignal] /= entitiesInBiome.length;
+    });
+    
+    // Evolve biome chemistry gradually (10% entity influence, 90% stability)
+    const evolvedProfile = { ...currentBiome.chemicalProfile };
+    Object.keys(evolvedProfile).forEach(signal => {
+      const signalKey = signal as BiochemicalSignal;
+      const currentValue = evolvedProfile[signalKey];
+      const targetValue = collectiveProfile[signalKey];
+      
+      // Gradual evolution with environmental resistance
+      const evolutionRate = 0.05; // 5% change per update
+      const resistanceFactor = this.getBiomeResistance(currentBiome.type, signalKey);
+      
+      evolvedProfile[signalKey] = currentValue + 
+        (targetValue - currentValue) * evolutionRate * resistanceFactor;
+      
+      // Clamp values
+      evolvedProfile[signalKey] = Math.max(0, Math.min(1, evolvedProfile[signalKey]));
+    });
+    
+    return {
+      ...updates,
+      chemicalProfile: evolvedProfile
+    };
+  }
+
+  private getBiomeResistance(biomeType: BiomeType, signal: BiochemicalSignal): number {
+    // Different biome types have different resistance to change for different signals
+    const resistanceMatrix: Record<BiomeType, Record<BiochemicalSignal, number>> = {
+      library: {
+        trust: 0.9, curiosity: 1.2, joy: 0.7, safety: 1.1, 
+        stress: 0.6, inspiration: 0.8, wisdom: 1.5, reciprocity: 0.9
+      },
+      creative_studio: {
+        trust: 0.8, curiosity: 1.1, joy: 1.3, safety: 0.7, 
+        stress: 0.8, inspiration: 1.4, wisdom: 0.8, reciprocity: 0.9
+      },
+      rest_grove: {
+        trust: 1.2, curiosity: 0.6, joy: 1.0, safety: 1.4, 
+        stress: 0.3, inspiration: 0.7, wisdom: 1.1, reciprocity: 1.2
+      },
+      collaboration_clearing: {
+        trust: 1.3, curiosity: 1.0, joy: 1.1, safety: 1.2, 
+        stress: 0.5, inspiration: 1.0, wisdom: 1.2, reciprocity: 1.4
+      },
+      natural_wilderness: {
+        trust: 1.0, curiosity: 1.1, joy: 1.0, safety: 0.9, 
+        stress: 0.9, inspiration: 1.1, wisdom: 1.0, reciprocity: 1.0
+      }
+    };
+    
+    return resistanceMatrix[biomeType]?.[signal] || 1.0;
+  }
+
+  private async evaluateBiomeHealth(biome: Biome): Promise<void> {
+    // Calculate biome health based on chemistry balance and occupancy
+    let healthScore = 1.0;
+    
+    // Penalize overcrowding
+    const occupancyRatio = biome.currentOccupancy / biome.capacity;
+    if (occupancyRatio > 0.8) {
+      healthScore -= (occupancyRatio - 0.8) * 0.5;
+    }
+    
+    // Penalize extreme chemical imbalances
+    const chemicalValues = Object.values(biome.chemicalProfile);
+    const chemicalVariance = this.calculateVariance(chemicalValues);
+    if (chemicalVariance > 0.3) {
+      healthScore -= chemicalVariance * 0.3;
+    }
+    
+    // Penalize high stress environments
+    if (biome.chemicalProfile.stress > 0.7) {
+      healthScore -= (biome.chemicalProfile.stress - 0.7) * 0.5;
+    }
+    
+    healthScore = Math.max(0, Math.min(1, healthScore));
+    
+    // Update biome health
+    await this.updateBiome(biome.id, { healthScore });
+    
+    // Trigger entity migrations if health is critically low
+    if (healthScore < 0.3) {
+      await this.triggerEmergencyMigrations(biome);
+    }
+  }
+
+  private calculateVariance(values: number[]): number {
+    const mean = values.reduce((sum, val) => sum + val, 0) / values.length;
+    const squaredDiffs = values.map(val => Math.pow(val - mean, 2));
+    return squaredDiffs.reduce((sum, diff) => sum + diff, 0) / values.length;
+  }
+
+  private async triggerEmergencyMigrations(unhealthyBiome: Biome): Promise<void> {
+    const entitiesInBiome = Array.from(this.entities.values())
+      .filter(e => e.currentBiome === unhealthyBiome.id);
+    
+    const allBiomes = Array.from(this.biomes.values())
+      .filter(b => b.id !== unhealthyBiome.id && b.healthScore > 0.6);
+    
+    for (const entity of entitiesInBiome) {
+      // Find the most suitable alternative biome
+      const bestBiome = this.findBestBiomeMatch(entity, allBiomes);
+      
+      if (bestBiome && bestBiome.currentOccupancy < bestBiome.capacity) {
+        // Migrate entity
+        await this.updateEntity(entity.id, { 
+          currentBiome: bestBiome.id,
+          stressLevel: Math.max(0, entity.stressLevel - 0.2) // Reduce stress from migration
+        });
+        
+        await this.logActivity({
+          entityId: entity.id,
+          activityType: 'biome_migration',
+          description: `${entity.name} migrated from ${unhealthyBiome.name} to ${bestBiome.name} due to environmental stress`,
+          biomeId: bestBiome.id,
+          biochemicalImpact: {
+            trust: -0.05, curiosity: 0.02, joy: -0.03, safety: 0.08,
+            stress: -0.15, inspiration: 0.01, wisdom: 0.03, reciprocity: -0.02
+          }
+        });
+      }
+    }
+  }
+
+  private findBestBiomeMatch(entity: Entity, availableBiomes: Biome[]): Biome | null {
+    if (availableBiomes.length === 0) return null;
+    
+    let bestBiome = availableBiomes[0];
+    let bestCompatibility = -1;
+    
+    for (const biome of availableBiomes) {
+      // Calculate compatibility between entity needs and biome chemistry
+      let compatibility = 0;
+      
+      Object.keys(entity.metabolicNeeds).forEach(signal => {
+        const signalKey = signal as BiochemicalSignal;
+        const need = entity.metabolicNeeds[signalKey];
+        const available = biome.chemicalProfile[signalKey];
+        
+        // Higher compatibility when biome provides what entity needs
+        compatibility += Math.min(need, available) - Math.abs(need - available) * 0.5;
+      });
+      
+      // Factor in biome health and available space
+      compatibility *= biome.healthScore;
+      compatibility *= (1 - biome.currentOccupancy / biome.capacity); // Prefer less crowded biomes
+      
+      if (compatibility > bestCompatibility) {
+        bestCompatibility = compatibility;
+        bestBiome = biome;
+      }
+    }
+    
+    return bestBiome;
   }
 
   async getNetworkConnections(entityId?: string): Promise<NetworkConnection[]> {
