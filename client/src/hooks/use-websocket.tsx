@@ -1,120 +1,136 @@
 
-import { useState, useEffect, useRef, useCallback } from 'react';
-import type { WebSocketMessage, ChatMessage, BiochemicalSignal } from '@shared/schema';
+import { useState, useEffect, useCallback, useRef } from 'react';
+import type { BiochemicalSignal } from '@shared/schema';
 
-interface WebSocketState {
+interface BiochemicalStreamData {
+  entityId: string;
+  signals: Record<BiochemicalSignal, number>;
+  timestamp: number;
+  biomeId: string;
+  hemisphere?: 'left' | 'right';
+}
+
+interface EntityCommunication {
+  fromEntityId: string;
+  toEntityId?: string;
+  message: string;
+  biochemicalContext: Record<BiochemicalSignal, number>;
+  messageType: 'direct' | 'broadcast' | 'biome';
+  timestamp: number;
+}
+
+interface WebSocketHookReturn {
   isConnected: boolean;
-  lastMessage: WebSocketMessage | null;
-  connectionStatus: 'connecting' | 'connected' | 'disconnected' | 'error';
-  error: string | null;
+  lastMessage: any;
+  connectionError: string | null;
+  sendMessage: (message: any) => void;
+  registerEntity: (entityId: string, biochemicalProfile: Record<BiochemicalSignal, number>) => void;
+  updateBiochemicalState: (signals: Record<BiochemicalSignal, number>, hemisphere?: 'left' | 'right') => void;
+  sendEntityCommunication: (communication: Omit<EntityCommunication, 'fromEntityId' | 'timestamp'>) => void;
+  requestLLMResponse: (prompt: string, context: any, entityPersonality?: string) => void;
+  subscribe: (channels: string[]) => void;
+  biochemicalStreams: BiochemicalStreamData[];
+  systemStatus: any;
 }
 
-interface UseWebSocketReturn extends WebSocketState {
-  sendMessage: (message: WebSocketMessage) => boolean;
-  sendChatMessage: (message: ChatMessage) => boolean;
-  sendBiochemicalSignal: (signal: BiochemicalSignal, intensity: number, sourceEntityId?: string, targetEntityId?: string) => boolean;
-  reconnect: () => void;
-  disconnect: () => void;
-}
-
-export function useWebSocket(url?: string): UseWebSocketReturn {
-  const [state, setState] = useState<WebSocketState>({
-    isConnected: false,
-    lastMessage: null,
-    connectionStatus: 'disconnected',
-    error: null
-  });
-
+export function useWebSocket(): WebSocketHookReturn {
+  const [isConnected, setIsConnected] = useState(false);
+  const [lastMessage, setLastMessage] = useState<any>(null);
+  const [connectionError, setConnectionError] = useState<string | null>(null);
+  const [biochemicalStreams, setBiochemicalStreams] = useState<BiochemicalStreamData[]>([]);
+  const [systemStatus, setSystemStatus] = useState<any>(null);
+  
   const wsRef = useRef<WebSocket | null>(null);
   const reconnectTimeoutRef = useRef<NodeJS.Timeout | null>(null);
-  const reconnectAttemptsRef = useRef(0);
-  const maxReconnectAttempts = 10;
-  const reconnectInterval = 3000;
-
-  // Determine WebSocket URL
-  const wsUrl = url || (() => {
-    const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-    return `${protocol}//${window.location.host}/ws`;
-  })();
+  const registeredEntityId = useRef<string | null>(null);
+  const subscriptions = useRef<Set<string>>(new Set());
 
   const connect = useCallback(() => {
-    if (wsRef.current?.readyState === WebSocket.CONNECTING || 
-        wsRef.current?.readyState === WebSocket.OPEN) {
-      return;
-    }
-
-    setState(prev => ({ 
-      ...prev, 
-      connectionStatus: 'connecting', 
-      error: null 
-    }));
-
     try {
-      console.log('Attempting WebSocket connection to:', wsUrl);
-      const ws = new WebSocket(wsUrl);
-      wsRef.current = ws;
+      const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+      const wsUrl = `${protocol}//${window.location.host}/ws`;
+      
+      console.log('🔌 Attempting WebSocket connection to:', wsUrl);
+      
+      wsRef.current = new WebSocket(wsUrl);
 
-      ws.onopen = () => {
-        console.log('Connected to Mycelial AI biochemical network');
-        setState(prev => ({
-          ...prev,
-          isConnected: true,
-          connectionStatus: 'connected',
-          error: null
-        }));
-        reconnectAttemptsRef.current = 0;
+      wsRef.current.onopen = () => {
+        console.log('✅ Connected to Mycelial AI biochemical network');
+        setIsConnected(true);
+        setConnectionError(null);
+        
+        // Re-register entity if we were previously registered
+        if (registeredEntityId.current) {
+          sendMessage({
+            type: 'register_entity',
+            payload: { entityId: registeredEntityId.current }
+          });
+        }
+        
+        // Re-subscribe to channels
+        if (subscriptions.current.size > 0) {
+          sendMessage({
+            type: 'subscribe',
+            payload: { channels: Array.from(subscriptions.current) }
+          });
+        }
       };
 
-      ws.onmessage = (event) => {
+      wsRef.current.onmessage = (event) => {
         try {
-          const message: WebSocketMessage = JSON.parse(event.data);
-          setState(prev => ({
-            ...prev,
-            lastMessage: message
-          }));
-        } catch (error) {
-          console.error('Failed to parse WebSocket message:', error);
-        }
-      };
-
-      ws.onclose = (event) => {
-        console.log('WebSocket connection closed:', event.code, event.reason);
-        setState(prev => ({
-          ...prev,
-          isConnected: false,
-          connectionStatus: 'disconnected'
-        }));
-        wsRef.current = null;
-
-        // Attempt to reconnect unless it was a manual disconnect
-        if (event.code !== 1000 && reconnectAttemptsRef.current < maxReconnectAttempts) {
-          reconnectAttemptsRef.current += 1;
-          console.log(`Attempting to reconnect (${reconnectAttemptsRef.current}/${maxReconnectAttempts})...`);
+          const message = JSON.parse(event.data);
+          setLastMessage(message);
           
-          reconnectTimeoutRef.current = setTimeout(() => {
-            connect();
-          }, reconnectInterval * reconnectAttemptsRef.current);
+          // Handle specific message types
+          switch (message.type) {
+            case 'biochemical_stream':
+              setBiochemicalStreams(prev => {
+                const updated = prev.filter(stream => stream.entityId !== message.payload.entityId);
+                updated.push(message.payload);
+                return updated;
+              });
+              break;
+              
+            case 'ecosystem_biochemical_state':
+              setBiochemicalStreams(message.payload.entities || []);
+              break;
+              
+            case 'system_status':
+              if (message.payload.systemStatus) {
+                setSystemStatus(message.payload.systemStatus);
+              }
+              break;
+              
+            case 'connection_established':
+              setSystemStatus(message.payload.systemStatus);
+              break;
+          }
+        } catch (error) {
+          console.error('📱 Error parsing WebSocket message:', error);
         }
       };
 
-      ws.onerror = (error) => {
-        console.error('WebSocket error:', error);
-        setState(prev => ({
-          ...prev,
-          connectionStatus: 'error',
-          error: 'Connection error occurred'
-        }));
+      wsRef.current.onclose = (event) => {
+        console.log('🔌 WebSocket connection closed:', event.code, event.reason);
+        setIsConnected(false);
+        
+        // Attempt to reconnect unless it was a clean close
+        if (event.code !== 1000) {
+          setConnectionError('Connection lost, attempting to reconnect...');
+          reconnectTimeoutRef.current = setTimeout(connect, 5000);
+        }
+      };
+
+      wsRef.current.onerror = (error) => {
+        console.error('📱 WebSocket error:', error);
+        setConnectionError('Connection error occurred');
       };
 
     } catch (error) {
-      console.error('Failed to create WebSocket connection:', error);
-      setState(prev => ({
-        ...prev,
-        connectionStatus: 'error',
-        error: `Failed to connect: ${error}`
-      }));
+      console.error('📱 Failed to create WebSocket connection:', error);
+      setConnectionError('Failed to establish connection');
     }
-  }, [wsUrl]);
+  }, []);
 
   const disconnect = useCallback(() => {
     if (reconnectTimeoutRef.current) {
@@ -123,96 +139,98 @@ export function useWebSocket(url?: string): UseWebSocketReturn {
     }
     
     if (wsRef.current) {
-      wsRef.current.close(1000, 'Manual disconnect');
+      wsRef.current.close(1000, 'Client disconnect');
       wsRef.current = null;
     }
     
-    setState(prev => ({
-      ...prev,
-      isConnected: false,
-      connectionStatus: 'disconnected',
-      error: null
-    }));
+    setIsConnected(false);
+    setConnectionError(null);
   }, []);
 
-  const sendMessage = useCallback((message: WebSocketMessage): boolean => {
-    if (wsRef.current?.readyState === WebSocket.OPEN) {
-      try {
-        wsRef.current.send(JSON.stringify(message));
-        return true;
-      } catch (error) {
-        console.error('Failed to send WebSocket message:', error);
-        return false;
-      }
+  const sendMessage = useCallback((message: any) => {
+    if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
+      wsRef.current.send(JSON.stringify({
+        ...message,
+        timestamp: Date.now()
+      }));
+    } else {
+      console.warn('📱 Cannot send message: WebSocket not connected');
     }
-    return false;
   }, []);
 
-  const sendChatMessage = useCallback((message: ChatMessage): boolean => {
-    return sendMessage({
-      type: 'chat_message',
-      payload: message,
-      timestamp: Date.now()
+  const registerEntity = useCallback((entityId: string, biochemicalProfile: Record<BiochemicalSignal, number>) => {
+    registeredEntityId.current = entityId;
+    sendMessage({
+      type: 'register_entity',
+      payload: { entityId, biochemicalProfile }
     });
   }, [sendMessage]);
 
-  const sendBiochemicalSignal = useCallback((
-    signal: BiochemicalSignal, 
-    intensity: number, 
-    sourceEntityId?: string, 
-    targetEntityId?: string
-  ): boolean => {
-    return sendMessage({
-      type: 'biochemical_signal',
+  const updateBiochemicalState = useCallback((signals: Record<BiochemicalSignal, number>, hemisphere?: 'left' | 'right') => {
+    if (!registeredEntityId.current) return;
+    
+    sendMessage({
+      type: 'biochemical_update',
       payload: {
-        signal,
-        intensity,
-        sourceEntityId,
-        targetEntityId
-      },
-      timestamp: Date.now()
+        signals,
+        hemisphere,
+        timestamp: Date.now()
+      }
     });
   }, [sendMessage]);
 
-  const reconnect = useCallback(() => {
-    disconnect();
-    setTimeout(connect, 1000);
-  }, [connect, disconnect]);
+  const sendEntityCommunication = useCallback((communication: Omit<EntityCommunication, 'fromEntityId' | 'timestamp'>) => {
+    if (!registeredEntityId.current) return;
+    
+    sendMessage({
+      type: 'entity_communication',
+      payload: {
+        ...communication,
+        fromEntityId: registeredEntityId.current,
+        timestamp: Date.now()
+      }
+    });
+  }, [sendMessage]);
 
-  // Initialize connection on mount
+  const requestLLMResponse = useCallback((prompt: string, context: any, entityPersonality?: string) => {
+    sendMessage({
+      type: 'llm_request',
+      payload: { prompt, context, entityPersonality }
+    });
+  }, [sendMessage]);
+
+  const subscribe = useCallback((channels: string[]) => {
+    channels.forEach(channel => subscriptions.current.add(channel));
+    sendMessage({
+      type: 'subscribe',
+      payload: { channels }
+    });
+  }, [sendMessage]);
+
+  // Initialize connection
   useEffect(() => {
     connect();
-
-    return () => {
-      disconnect();
-    };
+    return disconnect;
   }, [connect, disconnect]);
 
-  // Ping-pong heartbeat to maintain connection
+  // Auto-subscribe to essential channels
   useEffect(() => {
-    if (!state.isConnected) return;
-
-    const heartbeat = setInterval(() => {
-      if (wsRef.current?.readyState === WebSocket.OPEN) {
-        sendMessage({
-          type: 'system_status',
-          payload: { ping: true },
-          timestamp: Date.now()
-        });
-      }
-    }, 30000); // Send heartbeat every 30 seconds
-
-    return () => clearInterval(heartbeat);
-  }, [state.isConnected, sendMessage]);
+    if (isConnected) {
+      subscribe(['biochemical_stream', 'ecosystem_biochemical_state', 'system_status']);
+    }
+  }, [isConnected, subscribe]);
 
   return {
-    ...state,
+    isConnected,
+    lastMessage,
+    connectionError,
     sendMessage,
-    sendChatMessage,
-    sendBiochemicalSignal,
-    reconnect,
-    disconnect
+    registerEntity,
+    updateBiochemicalState,
+    sendEntityCommunication,
+    requestLLMResponse,
+    subscribe,
+    biochemicalStreams,
+    systemStatus
   };
 }
-
-export default useWebSocket;

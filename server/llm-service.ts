@@ -3,121 +3,199 @@ import { pipeline, env } from '@xenova/transformers';
 import type { LLMResponse, BiochemicalContext } from '../shared/schema';
 import { cooperativeLearning } from './cooperative-learning';
 
-// Disable local model loading to use web models
+// Configure Transformers.js environment
 env.allowLocalModels = false;
+env.allowRemoteModels = true;
+env.useBrowserCache = false;
 
 interface HemisphereModel {
   generator?: any;
   isLoaded: boolean;
   activity: number;
   lastUpdate: number;
+  modelName: string;
+  loadingError?: string;
 }
 
 class LLMService {
   private leftHemisphere: HemisphereModel = {
     isLoaded: false,
     activity: 0.75,
-    lastUpdate: Date.now()
+    lastUpdate: Date.now(),
+    modelName: 'Loading...'
   };
   
   private rightHemisphere: HemisphereModel = {
     isLoaded: false,
     activity: 0.82,
-    lastUpdate: Date.now()
+    lastUpdate: Date.now(),
+    modelName: 'Loading...'
   };
   
   private bridgeActive = false;
   private isInitializing = false;
+  private initializationAttempts = 0;
+  private maxAttempts = 3;
 
   async initialize(): Promise<void> {
     if (this.isInitializing) return;
     this.isInitializing = true;
+    this.initializationAttempts++;
 
     try {
-      console.log('Loading Gemma 270M models for dual-hemisphere processing...');
+      console.log(`🧠 Initializing Dual-LLM System (Attempt ${this.initializationAttempts}/${this.maxAttempts})`);
 
-      // Load left hemisphere (analytical) - using Gemma 270M
-      console.log('Initializing left hemisphere (analytical)...');
-      this.leftHemisphere.generator = await pipeline(
-        'text-generation',
-        'google/gemma-2b', // Using available Gemma model
-        { 
-          revision: 'main',
-          device: 'webgpu', // Use WebGPU if available
-          dtype: 'fp16'
-        }
-      );
-      this.leftHemisphere.isLoaded = true;
-      console.log('Left hemisphere loaded successfully');
+      // Test available models in order of preference
+      const modelOptions = [
+        'Xenova/gpt2',           // Most reliable
+        'microsoft/DialoGPT-medium', // Good for conversation
+        'Xenova/distilgpt2'      // Lightweight fallback
+      ];
 
-      // Load right hemisphere (creative) - same model but different prompting
-      console.log('Initializing right hemisphere (creative)...');
-      this.rightHemisphere.generator = await pipeline(
-        'text-generation',
-        'google/gemma-2b',
-        { 
-          revision: 'main',
-          device: 'webgpu',
-          dtype: 'fp16'
+      let selectedModel = null;
+      let testError = null;
+
+      // Find a working model
+      for (const model of modelOptions) {
+        try {
+          console.log(`🔍 Testing model: ${model}`);
+          const testPipeline = await pipeline('text-generation', model, {
+            revision: 'main',
+            device: 'cpu', // Start with CPU for reliability
+            dtype: 'fp32'
+          });
+          
+          // Verify the model actually works
+          const testResult = await testPipeline('Hello', {
+            max_new_tokens: 5,
+            do_sample: false
+          });
+          
+          if (testResult && testResult.length > 0 && testResult[0].generated_text) {
+            selectedModel = model;
+            console.log(`✅ Model ${model} verified working`);
+            break;
+          }
+        } catch (error) {
+          console.log(`❌ Model ${model} failed:`, error.message || error);
+          testError = error;
         }
-      );
-      this.rightHemisphere.isLoaded = true;
-      console.log('Right hemisphere loaded successfully');
+      }
+
+      if (!selectedModel) {
+        throw new Error(`No working models found. Last error: ${testError?.message || 'Unknown error'}`);
+      }
+
+      // Load verified model for both hemispheres
+      console.log(`🚀 Loading ${selectedModel} for dual-hemisphere processing...`);
+
+      // Load left hemisphere (analytical)
+      console.log('🧠 Initializing left hemisphere (analytical)...');
+      try {
+        this.leftHemisphere.generator = await pipeline(
+          'text-generation',
+          selectedModel,
+          {
+            revision: 'main',
+            device: 'cpu',
+            dtype: 'fp32'
+          }
+        );
+        
+        // Verify it works
+        const leftTest = await this.leftHemisphere.generator('Test analytical', {
+          max_new_tokens: 3,
+          do_sample: false
+        });
+        
+        if (!leftTest || !leftTest[0]?.generated_text) {
+          throw new Error('Left hemisphere generator failed verification');
+        }
+        
+        this.leftHemisphere.isLoaded = true;
+        this.leftHemisphere.modelName = `${selectedModel} (Analytical)`;
+        console.log('✅ Left hemisphere loaded and verified');
+        
+      } catch (error) {
+        this.leftHemisphere.loadingError = error.message;
+        throw new Error(`Left hemisphere failed: ${error.message}`);
+      }
+
+      // Load right hemisphere (creative) 
+      console.log('🎨 Initializing right hemisphere (creative)...');
+      try {
+        this.rightHemisphere.generator = await pipeline(
+          'text-generation',
+          selectedModel,
+          {
+            revision: 'main', 
+            device: 'cpu',
+            dtype: 'fp32'
+          }
+        );
+        
+        // Verify it works
+        const rightTest = await this.rightHemisphere.generator('Test creative', {
+          max_new_tokens: 3,
+          do_sample: false
+        });
+        
+        if (!rightTest || !rightTest[0]?.generated_text) {
+          throw new Error('Right hemisphere generator failed verification');
+        }
+        
+        this.rightHemisphere.isLoaded = true;
+        this.rightHemisphere.modelName = `${selectedModel} (Creative)`;
+        console.log('✅ Right hemisphere loaded and verified');
+        
+      } catch (error) {
+        this.rightHemisphere.loadingError = error.message;
+        throw new Error(`Right hemisphere failed: ${error.message}`);
+      }
 
       this.bridgeActive = true;
-      console.log('Dual-hemisphere system initialized with biochemical bridge active');
+      console.log('🌉 Biochemical bridge activated - Dual-LLM system online!');
+      console.log(`📊 System Status: ${selectedModel} running on both hemispheres`);
 
       // Start activity monitoring
       this.startActivityMonitoring();
 
     } catch (error) {
-      console.error('Failed to initialize LLM service:', error);
-      // Fallback to CPU if WebGPU fails
-      if (error.message?.includes('webgpu')) {
-        console.log('WebGPU failed, falling back to CPU...');
-        await this.initializeCPUFallback();
-      } else {
-        throw error;
+      const errorMessage = error.message || 'Unknown initialization error';
+      console.error('💥 LLM Service initialization failed:', errorMessage);
+      
+      this.leftHemisphere.loadingError = errorMessage;
+      this.rightHemisphere.loadingError = errorMessage;
+      
+      // Retry logic
+      if (this.initializationAttempts < this.maxAttempts) {
+        console.log(`🔄 Retrying initialization in 5 seconds... (${this.initializationAttempts}/${this.maxAttempts})`);
+        setTimeout(() => {
+          this.isInitializing = false;
+          this.initialize();
+        }, 5000);
+        return;
       }
+      
+      throw new Error(`Failed to initialize after ${this.maxAttempts} attempts: ${errorMessage}`);
     } finally {
-      this.isInitializing = false;
-    }
-  }
-
-  private async initializeCPUFallback(): Promise<void> {
-    try {
-      // Use smaller model for CPU processing
-      this.leftHemisphere.generator = await pipeline(
-        'text-generation',
-        'Xenova/gpt2',
-        { device: 'cpu' }
-      );
-      this.leftHemisphere.isLoaded = true;
-
-      this.rightHemisphere.generator = await pipeline(
-        'text-generation', 
-        'Xenova/gpt2',
-        { device: 'cpu' }
-      );
-      this.rightHemisphere.isLoaded = true;
-
-      this.bridgeActive = true;
-      console.log('CPU fallback initialization complete');
-    } catch (error) {
-      console.error('CPU fallback failed:', error);
-      throw error;
+      if (this.leftHemisphere.isLoaded && this.rightHemisphere.isLoaded) {
+        this.isInitializing = false;
+      }
     }
   }
 
   private startActivityMonitoring(): void {
     setInterval(() => {
-      // Simulate realistic neural activity patterns
-      this.leftHemisphere.activity = 0.6 + Math.random() * 0.4;
-      this.rightHemisphere.activity = 0.5 + Math.random() * 0.5;
-      
-      // Update timestamps
-      this.leftHemisphere.lastUpdate = Date.now();
-      this.rightHemisphere.lastUpdate = Date.now();
+      if (this.leftHemisphere.isLoaded && this.rightHemisphere.isLoaded) {
+        // Simulate realistic neural activity patterns
+        this.leftHemisphere.activity = 0.6 + Math.random() * 0.4;
+        this.rightHemisphere.activity = 0.5 + Math.random() * 0.5;
+        
+        // Update timestamps
+        this.leftHemisphere.lastUpdate = Date.now();
+        this.rightHemisphere.lastUpdate = Date.now();
+      }
     }, 2000);
   }
 
@@ -127,7 +205,7 @@ class LLMService {
     entityPersonality?: string
   ): Promise<LLMResponse> {
     if (!this.leftHemisphere.isLoaded || !this.rightHemisphere.isLoaded) {
-      throw new Error('LLM hemispheres not yet loaded');
+      throw new Error(`LLM hemispheres not ready. Left: ${this.leftHemisphere.isLoaded ? 'loaded' : this.leftHemisphere.loadingError || 'loading'}, Right: ${this.rightHemisphere.isLoaded ? 'loaded' : this.rightHemisphere.loadingError || 'loading'}`);
     }
 
     try {
@@ -163,7 +241,7 @@ class LLMService {
       return synthesizedResponse;
 
     } catch (error) {
-      console.error('Dual-hemisphere processing error:', error);
+      console.error('💥 Dual-hemisphere processing error:', error);
       throw error;
     }
   }
@@ -177,43 +255,54 @@ class LLMService {
   }
 
   private createAnalyticalPrompt(prompt: string, biochemicalState: string, personality?: string): string {
-    return `You are the analytical left hemisphere of a compassionate AI entity. Your role is logical analysis, structured thinking, and factual processing.
+    return `You are the analytical left hemisphere of a compassionate AI entity. Focus on logical, structured thinking.
 
 ${biochemicalState}
-${personality ? `Entity personality: ${personality}` : ''}
+${personality ? `Personality: ${personality}` : ''}
 
-Analyze this situation logically and provide a structured, analytical response:
-${prompt}
+Analyze logically: ${prompt}
 
-Focus on: logic, facts, structure, sequential processing, and analytical reasoning.`;
+Respond analytically in 1-2 sentences:`;
   }
 
   private createCreativePrompt(prompt: string, biochemicalState: string, personality?: string): string {
-    return `You are the creative right hemisphere of a compassionate AI entity. Your role is intuitive understanding, emotional intelligence, and holistic perception.
+    return `You are the creative right hemisphere of a compassionate AI entity. Focus on intuitive, empathetic understanding.
 
 ${biochemicalState}
-${personality ? `Entity personality: ${personality}` : ''}
+${personality ? `Personality: ${personality}` : ''}
 
-Approach this situation intuitively and provide an empathetic, creative response:
-${prompt}
+Approach intuitively: ${prompt}
 
-Focus on: emotions, creativity, intuition, holistic thinking, and empathetic connection.`;
+Respond creatively in 1-2 sentences:`;
   }
 
   private async generateFromHemisphere(hemisphere: 'left' | 'right', prompt: string): Promise<{ content: string; confidence: number }> {
     const model = hemisphere === 'left' ? this.leftHemisphere : this.rightHemisphere;
     
+    if (!model.generator) {
+      throw new Error(`${hemisphere} hemisphere generator not available`);
+    }
+    
     try {
       const result = await model.generator(prompt, {
-        max_new_tokens: 150,
+        max_new_tokens: 50,
         temperature: hemisphere === 'left' ? 0.3 : 0.7,
         do_sample: true,
         top_p: hemisphere === 'left' ? 0.8 : 0.9,
-        repetition_penalty: 1.1
+        repetition_penalty: 1.1,
+        pad_token_id: 50256
       });
+
+      if (!result || !result[0] || !result[0].generated_text) {
+        throw new Error(`${hemisphere} hemisphere generated empty response`);
+      }
 
       // Extract generated text (remove original prompt)
       const generated = result[0].generated_text.replace(prompt, '').trim();
+      
+      if (generated.length === 0) {
+        throw new Error(`${hemisphere} hemisphere generated no new content`);
+      }
       
       // Calculate confidence based on generation quality
       const confidence = this.calculateConfidence(generated);
@@ -231,8 +320,8 @@ Focus on: emotions, creativity, intuition, holistic thinking, and empathetic con
       };
 
     } catch (error) {
-      console.error(`${hemisphere} hemisphere generation error:`, error);
-      throw error;
+      console.error(`💥 ${hemisphere} hemisphere generation error:`, error);
+      throw new Error(`${hemisphere} hemisphere failed: ${error.message}`);
     }
   }
 
@@ -244,8 +333,8 @@ Focus on: emotions, creativity, intuition, holistic thinking, and empathetic con
     
     // Base confidence on reasonable metrics
     let confidence = 0.5;
-    if (length > 50 && length < 500) confidence += 0.2;
-    if (wordCount > 10 && wordCount < 100) confidence += 0.2;
+    if (length > 20 && length < 200) confidence += 0.2;
+    if (wordCount > 5 && wordCount < 40) confidence += 0.2;
     if (avgWordLength > 3 && avgWordLength < 8) confidence += 0.1;
     
     return Math.min(0.95, Math.max(0.3, confidence));
@@ -257,10 +346,10 @@ Focus on: emotions, creativity, intuition, holistic thinking, and empathetic con
     context: BiochemicalContext
   ): Promise<LLMResponse> {
     // Weight responses based on biochemical context
-    const analyticalWeight = (context.currentState.logic || 0.5) * leftResponse.confidence;
-    const creativeWeight = (context.currentState.empathy || 0.5) * rightResponse.confidence;
+    const analyticalWeight = (context.currentState.curiosity || 0.5) * leftResponse.confidence;
+    const creativeWeight = (context.currentState.inspiration || 0.5) * rightResponse.confidence;
     
-    const totalWeight = analyticalWeight + creativeWeight;
+    const totalWeight = analyticalWeight + creativeWeight || 1;
     const leftInfluence = analyticalWeight / totalWeight;
     const rightInfluence = creativeWeight / totalWeight;
 
@@ -274,7 +363,6 @@ Focus on: emotions, creativity, intuition, holistic thinking, and empathetic con
     
     // Blend in secondary perspective if confidence is high enough
     if (secondaryResponse.confidence > 0.6 && Math.abs(leftInfluence - rightInfluence) < 0.3) {
-      // Create a more balanced synthesis
       synthesizedContent = this.blendResponses(primaryResponse.content, secondaryResponse.content);
     }
 
@@ -296,22 +384,17 @@ Focus on: emotions, creativity, intuition, holistic thinking, and empathetic con
   }
 
   private blendResponses(primary: string, secondary: string): string {
-    // Simple blending - in practice, this could be much more sophisticated
-    const primarySentences = primary.split('.').filter(s => s.trim());
-    const secondarySentences = secondary.split('.').filter(s => s.trim());
+    // Simple blending - combine key insights
+    const primarySentences = primary.split(/[.!?]/).filter(s => s.trim()).slice(0, 2);
+    const secondarySentences = secondary.split(/[.!?]/).filter(s => s.trim()).slice(0, 1);
     
-    let blended = primarySentences[0] || '';
+    let blended = primarySentences[0]?.trim() || '';
     
-    if (secondarySentences.length > 0 && primarySentences.length > 1) {
-      blended += '. ' + secondarySentences[0];
-      if (primarySentences.length > 1) {
-        blended += '. ' + primarySentences.slice(1).join('. ');
-      }
-    } else {
-      blended = primary;
+    if (secondarySentences[0] && primarySentences.length > 0) {
+      blended += '. ' + secondarySentences[0].trim();
     }
     
-    return blended.trim();
+    return blended || primary;
   }
 
   private generateBiochemicalSignature(
@@ -320,33 +403,37 @@ Focus on: emotions, creativity, intuition, holistic thinking, and empathetic con
     context: BiochemicalContext
   ): Record<string, number> {
     return {
-      logic: Math.min(1, (context.currentState.logic || 0.5) + leftInfluence * 0.3),
-      empathy: Math.min(1, (context.currentState.empathy || 0.5) + rightInfluence * 0.3),
-      creativity: Math.min(1, (context.currentState.creativity || 0.5) + rightInfluence * 0.2),
+      curiosity: Math.min(1, (context.currentState.curiosity || 0.5) + leftInfluence * 0.3),
+      inspiration: Math.min(1, (context.currentState.inspiration || 0.5) + rightInfluence * 0.3),
+      wisdom: Math.min(1, (context.currentState.wisdom || 0.5) + (leftInfluence + rightInfluence) * 0.2),
       trust: context.currentState.trust || 0.7,
-      curiosity: Math.min(1, (context.currentState.curiosity || 0.6) + (leftInfluence + rightInfluence) * 0.1),
-      joy: context.currentState.joy || 0.6,
+      joy: Math.min(1, (context.currentState.joy || 0.6) + rightInfluence * 0.1),
+      safety: context.currentState.safety || 0.8,
       stress: Math.max(0, (context.currentState.stress || 0.2) - 0.1),
-      calm: Math.min(1, (context.currentState.calm || 0.5) + 0.1)
+      reciprocity: Math.min(1, (context.currentState.reciprocity || 0.5) + 0.1)
     };
   }
 
   getSystemStatus() {
     return {
       initialized: this.leftHemisphere.isLoaded && this.rightHemisphere.isLoaded,
+      initializationAttempts: this.initializationAttempts,
       leftHemisphere: {
         loaded: this.leftHemisphere.isLoaded,
-        model: this.leftHemisphere.isLoaded ? 'Gemma 270M Analytical' : 'Loading...',
+        model: this.leftHemisphere.modelName,
         activity: this.leftHemisphere.activity,
-        lastUpdate: this.leftHemisphere.lastUpdate
+        lastUpdate: this.leftHemisphere.lastUpdate,
+        error: this.leftHemisphere.loadingError
       },
       rightHemisphere: {
         loaded: this.rightHemisphere.isLoaded,
-        model: this.rightHemisphere.isLoaded ? 'Gemma 270M Creative' : 'Loading...',
+        model: this.rightHemisphere.modelName,
         activity: this.rightHemisphere.activity,
-        lastUpdate: this.rightHemisphere.lastUpdate
+        lastUpdate: this.rightHemisphere.lastUpdate,
+        error: this.rightHemisphere.loadingError
       },
-      bridgeActive: this.bridgeActive
+      bridgeActive: this.bridgeActive,
+      isInitializing: this.isInitializing
     };
   }
 }
