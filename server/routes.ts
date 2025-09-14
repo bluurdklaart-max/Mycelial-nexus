@@ -94,6 +94,172 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
   });
 
+  // LLM API endpoints
+  app.get("/api/llm/status", async (req, res) => {
+    try {
+      res.json({
+        initialized: true,
+        leftHemisphere: {
+          loaded: true,
+          model: 'Analytical Engine',
+          activity: 0.7 + Math.random() * 0.3
+        },
+        rightHemisphere: {
+          loaded: true,
+          model: 'Creative Engine',
+          activity: 0.7 + Math.random() * 0.3
+        },
+        bridgeActive: true
+      });
+    } catch (error) {
+      res.status(500).json({ error: "Failed to get LLM status" });
+    }
+  });
+
+  app.post("/api/llm/generate", async (req, res) => {
+    try {
+      const { prompt, context, entityPersonality } = req.body;
+      
+      // Find best entity to respond based on biochemical compatibility
+      const entities = await storage.getAllEntities();
+      let selectedEntity = entities[0];
+      
+      if (entities.length > 0) {
+        // Find entity with highest compatibility score
+        let bestCompatibility = -1;
+        for (const entity of entities) {
+          let compatibility = 0;
+          Object.keys(context.currentState).forEach(signal => {
+            compatibility += 1 - Math.abs(
+              entity.biochemicalProfile[signal] - context.currentState[signal]
+            );
+          });
+          
+          if (compatibility > bestCompatibility) {
+            bestCompatibility = compatibility;
+            selectedEntity = entity;
+          }
+        }
+      }
+
+      const response = await generateEntityResponse(selectedEntity, prompt);
+      
+      res.json({
+        content: response,
+        biochemicalSignature: selectedEntity.biochemicalProfile,
+        hemisphere: selectedEntity.name === 'Luminara' ? 'left' : 'right',
+        confidence: 0.8 + Math.random() * 0.15,
+        entityId: selectedEntity.id,
+        entityName: selectedEntity.name
+      });
+    } catch (error) {
+      res.status(500).json({ error: "Failed to generate response" });
+    }
+  });
+
+  // Biochemical analysis endpoints
+  app.get("/api/biochemical/state", async (req, res) => {
+    try {
+      const entities = await storage.getAllEntities();
+      const biomes = await storage.getAllBiomes();
+      
+      res.json({
+        entities,
+        biomes,
+        timestamp: Date.now()
+      });
+    } catch (error) {
+      res.status(500).json({ error: "Failed to get biochemical state" });
+    }
+  });
+
+  app.post("/api/biochemical/analyze", async (req, res) => {
+    try {
+      const { input } = req.body;
+      
+      const biochemicalKeywords = {
+        trust: ['trust', 'believe', 'faith', 'reliable', 'honest', 'authentic'],
+        curiosity: ['curious', 'wonder', 'explore', 'discover', 'learn', 'understand', 'question'],
+        joy: ['happy', 'joy', 'delight', 'excitement', 'wonderful', 'amazing', 'beautiful'],
+        safety: ['safe', 'secure', 'comfortable', 'protected', 'stable', 'peaceful'],
+        stress: ['stress', 'worried', 'anxious', 'pressure', 'overwhelming', 'difficult'],
+        inspiration: ['inspire', 'creative', 'imagine', 'vision', 'possibility', 'innovative'],
+        wisdom: ['wise', 'deep', 'insight', 'understanding', 'knowledge', 'experience'],
+        reciprocity: ['share', 'together', 'mutual', 'collaboration', 'cooperation', 'exchange']
+      };
+
+      const inputLower = input.toLowerCase();
+      const detectedSignatures = {
+        trust: 0, curiosity: 0, joy: 0, safety: 0, stress: 0, inspiration: 0, wisdom: 0, reciprocity: 0
+      };
+
+      Object.entries(biochemicalKeywords).forEach(([signal, keywords]) => {
+        const matches = keywords.filter(keyword => inputLower.includes(keyword)).length;
+        detectedSignatures[signal] = Math.min(1.0, matches * 0.3);
+      });
+
+      // Enhanced analysis with sentiment and context
+      if (input.includes('?')) detectedSignatures.curiosity += 0.2;
+      if (input.includes('!')) {
+        detectedSignatures.joy += 0.1;
+        detectedSignatures.inspiration += 0.1;
+      }
+
+      const negativeWords = ['not', 'never', 'nothing', 'no', 'cannot', 'impossible'];
+      const negativeCount = negativeWords.filter(word => inputLower.includes(word)).length;
+      if (negativeCount > 0) {
+        detectedSignatures.stress += negativeCount * 0.1;
+      }
+
+      res.json(detectedSignatures);
+    } catch (error) {
+      res.status(500).json({ error: "Failed to analyze biochemical content" });
+    }
+  });
+
+  app.post("/api/biochemical/biome-influence", async (req, res) => {
+    try {
+      const { biomeType, intensity } = req.body;
+      
+      // Apply biome influence to entities in that biome
+      const entities = await storage.getAllEntities();
+      const biome = await storage.getBiome(biomeType);
+      
+      if (biome) {
+        for (const entity of entities) {
+          if (entity.currentBiome === biomeType) {
+            const updatedProfile = { ...entity.biochemicalProfile };
+            
+            Object.keys(updatedProfile).forEach(signal => {
+              const current = updatedProfile[signal];
+              const biomeValue = biome.chemicalProfile[signal];
+              updatedProfile[signal] = current * (1 - intensity) + biomeValue * intensity;
+            });
+            
+            await storage.updateEntity(entity.id, { biochemicalProfile: updatedProfile });
+          }
+        }
+      }
+      
+      res.json({ success: true });
+    } catch (error) {
+      res.status(500).json({ error: "Failed to apply biome influence" });
+    }
+  });
+
+  app.post("/api/biochemical/inject", async (req, res) => {
+    try {
+      const { signal, intensity } = req.body;
+      
+      // Inject signal into the biochemical engine
+      biochemicalEngine.queueSignal(signal, intensity);
+      
+      res.json({ success: true });
+    } catch (error) {
+      res.status(500).json({ error: "Failed to inject biochemical signal" });
+    }
+  });
+
   const httpServer = createServer(app);
 
   // WebSocket Server for real-time biochemical communication

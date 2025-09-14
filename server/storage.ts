@@ -334,9 +334,101 @@ export class MemStorage implements IStorage {
     if (!entity) {
       throw new Error(`Entity ${id} not found`);
     }
+    
+    // Dynamic relationship updates
+    if (updates.biochemicalProfile) {
+      await this.updateEntityRelationships(id, updates.biochemicalProfile);
+    }
+    
+    // Biome occupancy updates
+    if (updates.currentBiome && updates.currentBiome !== entity.currentBiome) {
+      await this.updateBiomeOccupancy(entity.currentBiome, updates.currentBiome);
+    }
+    
     const updatedEntity = { ...entity, ...updates, lastActivityAt: new Date() };
     this.entities.set(id, updatedEntity);
+    
+    // Log dynamic activity
+    await this.logActivity({
+      entityId: id,
+      activityType: 'dynamic_update',
+      description: `${entity.name} underwent dynamic biochemical evolution`,
+      biomeId: updatedEntity.currentBiome,
+      biochemicalImpact: this.calculateBiochemicalDelta(entity.biochemicalProfile, updatedEntity.biochemicalProfile)
+    });
+    
     return updatedEntity;
+  }
+
+  private async updateEntityRelationships(entityId: string, newProfile: Record<BiochemicalSignal, number>) {
+    const allEntities = Array.from(this.entities.values());
+    const targetEntity = this.entities.get(entityId);
+    
+    if (!targetEntity) return;
+    
+    for (const otherEntity of allEntities) {
+      if (otherEntity.id === entityId) continue;
+      
+      // Calculate biochemical compatibility
+      let compatibility = 0;
+      Object.keys(newProfile).forEach(signal => {
+        const diff = Math.abs(newProfile[signal as BiochemicalSignal] - otherEntity.biochemicalProfile[signal as BiochemicalSignal]);
+        compatibility += (1 - diff);
+      });
+      compatibility /= Object.keys(newProfile).length;
+      
+      // Update relationships dynamically
+      const updatedRelationships = { ...targetEntity.relationships };
+      updatedRelationships[otherEntity.id] = compatibility;
+      
+      const otherUpdatedRelationships = { ...otherEntity.relationships };
+      otherUpdatedRelationships[entityId] = compatibility;
+      
+      // Update both entities
+      this.entities.set(entityId, { ...targetEntity, relationships: updatedRelationships });
+      this.entities.set(otherEntity.id, { ...otherEntity, relationships: otherUpdatedRelationships });
+      
+      // Update network connections
+      const connections = await this.getNetworkConnections(entityId);
+      const existingConnection = connections.find(conn => 
+        (conn.sourceEntityId === entityId && conn.targetEntityId === otherEntity.id) ||
+        (conn.sourceEntityId === otherEntity.id && conn.targetEntityId === entityId)
+      );
+      
+      if (existingConnection) {
+        await this.updateNetworkConnection(existingConnection.id, {
+          connectionStrength: compatibility,
+          pathwayEfficiency: Math.min(1.0, compatibility + 0.2)
+        });
+      }
+    }
+  }
+
+  private async updateBiomeOccupancy(oldBiomeId: string, newBiomeId: string) {
+    const oldBiome = this.biomes.get(oldBiomeId);
+    const newBiome = this.biomes.get(newBiomeId);
+    
+    if (oldBiome) {
+      await this.updateBiome(oldBiomeId, {
+        currentOccupancy: Math.max(0, oldBiome.currentOccupancy - 1)
+      });
+    }
+    
+    if (newBiome) {
+      await this.updateBiome(newBiomeId, {
+        currentOccupancy: Math.min(newBiome.capacity, newBiome.currentOccupancy + 1)
+      });
+    }
+  }
+
+  private calculateBiochemicalDelta(oldProfile: Record<BiochemicalSignal, number>, newProfile: Record<BiochemicalSignal, number>): Record<BiochemicalSignal, number> {
+    const delta: Record<BiochemicalSignal, number> = {} as any;
+    
+    Object.keys(oldProfile).forEach(signal => {
+      delta[signal as BiochemicalSignal] = newProfile[signal as BiochemicalSignal] - oldProfile[signal as BiochemicalSignal];
+    });
+    
+    return delta;
   }
 
   async deleteEntity(id: string): Promise<void> {

@@ -1,3 +1,4 @@
+
 import type { BiochemicalSignal, BiomeType } from '@shared/schema';
 import type { BiochemicalContext } from '@/types/ecosystem';
 
@@ -6,13 +7,19 @@ export class BiochemicalEngine {
   private currentState: Record<BiochemicalSignal, number>;
   private previousState: Record<BiochemicalSignal, number>;
   private stateHistory: Array<{ timestamp: number; state: Record<BiochemicalSignal, number> }> = [];
+  private baseUrl: string;
+  private ws: WebSocket | null = null;
 
   private constructor() {
+    this.baseUrl = window.location.origin;
     this.currentState = this.getDefaultState();
     this.previousState = { ...this.currentState };
     
-    // Update state periodically to simulate organic fluctuations
-    setInterval(() => this.updateOrganicFluctuations(), 1000);
+    // Connect to real-time biochemical updates
+    this.connectToWebSocket();
+    
+    // Sync with backend every 5 seconds
+    setInterval(() => this.syncWithBackend(), 5000);
   }
 
   static getInstance(): BiochemicalEngine {
@@ -20,6 +27,81 @@ export class BiochemicalEngine {
       BiochemicalEngine.instance = new BiochemicalEngine();
     }
     return BiochemicalEngine.instance;
+  }
+
+  private connectToWebSocket() {
+    const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+    const wsUrl = `${protocol}//${window.location.host}/ws`;
+    
+    try {
+      this.ws = new WebSocket(wsUrl);
+      
+      this.ws.onmessage = (event) => {
+        const message = JSON.parse(event.data);
+        if (message.type === 'biochemical_update') {
+          this.updateFromMessage(message.payload);
+        }
+      };
+    } catch (error) {
+      console.error('Failed to connect to biochemical WebSocket:', error);
+    }
+  }
+
+  private async syncWithBackend() {
+    try {
+      const response = await fetch(`${this.baseUrl}/api/biochemical/state`);
+      if (response.ok) {
+        const backendState = await response.json();
+        this.updateFromBackend(backendState);
+      }
+    } catch (error) {
+      console.error('Failed to sync with biochemical backend:', error);
+    }
+  }
+
+  private updateFromBackend(backendState: any) {
+    this.previousState = { ...this.currentState };
+    
+    // Calculate average biochemical state from all entities
+    if (backendState.entities && backendState.entities.length > 0) {
+      const avgState: Record<BiochemicalSignal, number> = {
+        trust: 0, curiosity: 0, joy: 0, safety: 0, stress: 0, inspiration: 0, wisdom: 0, reciprocity: 0
+      };
+      
+      backendState.entities.forEach((entity: any) => {
+        Object.keys(avgState).forEach(signal => {
+          avgState[signal as BiochemicalSignal] += entity.biochemicalProfile[signal as BiochemicalSignal];
+        });
+      });
+      
+      Object.keys(avgState).forEach(signal => {
+        avgState[signal as BiochemicalSignal] /= backendState.entities.length;
+      });
+      
+      this.currentState = avgState;
+    }
+    
+    this.recordHistoryEntry();
+  }
+
+  private updateFromMessage(payload: any) {
+    this.previousState = { ...this.currentState };
+    
+    if (payload.biochemicalState) {
+      this.currentState = { ...payload.biochemicalState };
+      this.recordHistoryEntry();
+    }
+  }
+
+  private recordHistoryEntry() {
+    this.stateHistory.push({
+      timestamp: Date.now(),
+      state: { ...this.currentState }
+    });
+    
+    if (this.stateHistory.length > 100) {
+      this.stateHistory.shift();
+    }
   }
 
   private getDefaultState(): Record<BiochemicalSignal, number> {
@@ -76,8 +158,28 @@ export class BiochemicalEngine {
     return signals;
   }
 
-  processUserInput(input: string): Record<BiochemicalSignal, number> {
-    // Analyze user input to extract biochemical intentions
+  async processUserInput(input: string): Promise<Record<BiochemicalSignal, number>> {
+    try {
+      const response = await fetch(`${this.baseUrl}/api/biochemical/analyze`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ input })
+      });
+      
+      if (response.ok) {
+        return await response.json();
+      }
+    } catch (error) {
+      console.error('Failed to analyze input with backend:', error);
+    }
+    
+    // Fallback to local analysis
+    return this.localAnalyzeInput(input);
+  }
+
+  private localAnalyzeInput(input: string): Record<BiochemicalSignal, number> {
     const biochemicalKeywords = {
       trust: ['trust', 'believe', 'faith', 'reliable', 'honest', 'authentic'],
       curiosity: ['curious', 'wonder', 'explore', 'discover', 'learn', 'understand', 'question'],
@@ -94,95 +196,48 @@ export class BiochemicalEngine {
       trust: 0, curiosity: 0, joy: 0, safety: 0, stress: 0, inspiration: 0, wisdom: 0, reciprocity: 0
     };
 
-    // Analyze keyword presence
     Object.entries(biochemicalKeywords).forEach(([signal, keywords]) => {
       const matches = keywords.filter(keyword => inputLower.includes(keyword)).length;
       detectedSignatures[signal as BiochemicalSignal] = Math.min(1.0, matches * 0.3);
     });
 
-    // Analyze sentence structure and tone
-    if (input.includes('?')) {
-      detectedSignatures.curiosity += 0.2;
-    }
-    
-    if (input.includes('!')) {
-      detectedSignatures.joy += 0.1;
-      detectedSignatures.inspiration += 0.1;
-    }
-
-    // Check for negative indicators
-    const negativeWords = ['not', 'never', 'nothing', 'no', 'cannot', 'impossible'];
-    const negativeCount = negativeWords.filter(word => inputLower.includes(word)).length;
-    if (negativeCount > 0) {
-      detectedSignatures.stress += negativeCount * 0.1;
-      Object.keys(detectedSignatures).forEach(signal => {
-        if (signal !== 'stress') {
-          detectedSignatures[signal as BiochemicalSignal] *= 0.8;
-        }
-      });
-    }
-
     return detectedSignatures;
   }
 
-  updateFromBiome(biomeType: BiomeType, intensity: number = 0.1): void {
-    const biomeProfiles: Record<BiomeType, Record<BiochemicalSignal, number>> = {
-      library: {
-        trust: 0.8, curiosity: 0.95, joy: 0.6, safety: 0.9,
-        stress: 0.1, inspiration: 0.7, wisdom: 0.9, reciprocity: 0.8
-      },
-      creative_studio: {
-        trust: 0.7, curiosity: 0.8, joy: 0.9, safety: 0.7,
-        stress: 0.2, inspiration: 0.95, wisdom: 0.6, reciprocity: 0.7
-      },
-      rest_grove: {
-        trust: 0.95, curiosity: 0.3, joy: 0.7, safety: 0.98,
-        stress: 0.05, inspiration: 0.4, wisdom: 0.8, reciprocity: 0.9
-      },
-      collaboration_clearing: {
-        trust: 0.95, curiosity: 0.7, joy: 0.8, safety: 0.9,
-        stress: 0.1, inspiration: 0.75, wisdom: 0.85, reciprocity: 0.95
-      },
-      natural_wilderness: {
-        trust: 0.75, curiosity: 0.85, joy: 0.7, safety: 0.8,
-        stress: 0.15, inspiration: 0.8, wisdom: 0.75, reciprocity: 0.8
+  async updateFromBiome(biomeType: BiomeType, intensity: number = 0.1): Promise<void> {
+    try {
+      await fetch(`${this.baseUrl}/api/biochemical/biome-influence`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ biomeType, intensity })
+      });
+    } catch (error) {
+      console.error('Failed to send biome influence to backend:', error);
+    }
+  }
+
+  async injectSignal(signal: BiochemicalSignal, intensity: number): Promise<void> {
+    try {
+      await fetch(`${this.baseUrl}/api/biochemical/inject`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ signal, intensity })
+      });
+      
+      // Send via WebSocket for real-time updates
+      if (this.ws && this.ws.readyState === WebSocket.OPEN) {
+        this.ws.send(JSON.stringify({
+          type: 'biochemical_signal',
+          payload: { signal, intensity },
+          timestamp: Date.now()
+        }));
       }
-    };
-
-    const biomeProfile = biomeProfiles[biomeType];
-    
-    // Blend current state with biome influence
-    Object.keys(this.currentState).forEach(signal => {
-      const current = this.currentState[signal as BiochemicalSignal];
-      const biomeValue = biomeProfile[signal as BiochemicalSignal];
-      this.currentState[signal as BiochemicalSignal] = 
-        current * (1 - intensity) + biomeValue * intensity;
-    });
-  }
-
-  injectSignal(signal: BiochemicalSignal, intensity: number): void {
-    this.currentState[signal] = Math.max(0, Math.min(1, this.currentState[signal] + intensity));
-  }
-
-  private updateOrganicFluctuations(): void {
-    this.previousState = { ...this.currentState };
-    
-    // Add small organic fluctuations to simulate living system
-    Object.keys(this.currentState).forEach(signal => {
-      const fluctuation = (Math.random() - 0.5) * 0.02; // ±1% fluctuation
-      this.currentState[signal as BiochemicalSignal] = Math.max(0, Math.min(1, 
-        this.currentState[signal as BiochemicalSignal] + fluctuation
-      ));
-    });
-
-    // Store in history (keep last 100 states)
-    this.stateHistory.push({
-      timestamp: Date.now(),
-      state: { ...this.currentState }
-    });
-    
-    if (this.stateHistory.length > 100) {
-      this.stateHistory.shift();
+    } catch (error) {
+      console.error('Failed to inject signal via backend:', error);
     }
   }
 

@@ -30,17 +30,31 @@ export default function ActivityFeed({ activities, entities, biomes }: ActivityF
     return biome?.name || 'Unknown Biome';
   };
 
-  const formatTimeAgo = (timestamp: Date): string => {
+  const formatTimeAgo = (timestamp: Date | number | string) => {
     const now = new Date();
-    const diffMs = now.getTime() - timestamp.getTime();
-    const diffMins = Math.floor(diffMs / 60000);
-    const diffHours = Math.floor(diffMs / 3600000);
-    const diffDays = Math.floor(diffMs / 86400000);
+    let time: Date;
 
-    if (diffMins < 1) return 'Just now';
-    if (diffMins < 60) return `${diffMins}m ago`;
-    if (diffHours < 24) return `${diffHours}h ago`;
-    return `${diffDays}d ago`;
+    if (timestamp instanceof Date) {
+      time = timestamp;
+    } else if (typeof timestamp === 'number') {
+      time = new Date(timestamp);
+    } else if (typeof timestamp === 'string') {
+      time = new Date(timestamp);
+    } else {
+      return 'unknown';
+    }
+
+    // Check if time is valid
+    if (isNaN(time.getTime())) {
+      return 'unknown';
+    }
+
+    const diffInSeconds = Math.floor((now.getTime() - time.getTime()) / 1000);
+
+    if (diffInSeconds < 60) return 'just now';
+    if (diffInSeconds < 3600) return `${Math.floor(diffInSeconds / 60)}m ago`;
+    if (diffInSeconds < 86400) return `${Math.floor(diffInSeconds / 3600)}h ago`;
+    return `${Math.floor(diffInSeconds / 86400)}d ago`;
   };
 
   const getActivityIcon = (activityType: string): string => {
@@ -81,7 +95,7 @@ export default function ActivityFeed({ activities, entities, biomes }: ActivityF
     const impacts = Object.entries(biochemicalImpact)
       .filter(([, value]) => Math.abs(value) > 0.01)
       .sort(([, a], [, b]) => Math.abs(b) - Math.abs(a));
-    
+
     return impacts.length > 0 ? impacts[0][0] as BiochemicalSignal : null;
   };
 
