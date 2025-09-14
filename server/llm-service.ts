@@ -1,4 +1,3 @@
-
 import { pipeline, env } from '@xenova/transformers';
 import type { LLMResponse, BiochemicalContext } from '../shared/schema';
 import { cooperativeLearning } from './cooperative-learning';
@@ -25,14 +24,14 @@ class LLMService {
     lastUpdate: Date.now(),
     modelName: 'Not Loaded'
   };
-  
+
   private rightHemisphere: HemisphereModel = {
     isLoaded: false,
     activity: 0.82,
     lastUpdate: Date.now(),
     modelName: 'Not Loaded'
   };
-  
+
   private bridgeActive = false;
   private isInitializing = false;
   private initializationAttempts = 0;
@@ -47,11 +46,15 @@ class LLMService {
     try {
       console.log(`🧠 Initializing Dual-LLM System (Attempt ${this.initializationAttempts}/${this.maxAttempts})`);
 
-      // Try lightweight models first for Replit environment
+      // Try Gemma models first, then systematic fallbacks
       const modelOptions = [
-        'Xenova/distilgpt2',      // Smallest and most reliable
-        'gpt2',                   // Classic option
-        'Xenova/gpt2'             // Backup
+        'Xenova/gemma-2-2b-it',   // Latest Gemma 2 2B Instruct
+        'Xenova/gemma-2b-it',     // Gemma 2B Instruct 
+        'Xenova/gemma-2b',        // Gemma 2B base model
+        'Xenova/distilbert-base-uncased', // Lightweight transformer
+        'Xenova/distilgpt2',      // Smallest GPT
+        'gpt2',                   // Classic GPT-2
+        'Xenova/gpt2'             // Xenova GPT-2
       ];
 
       let selectedModel = null;
@@ -61,29 +64,51 @@ class LLMService {
       for (const modelName of modelOptions) {
         try {
           console.log(`🔍 Testing model: ${modelName}`);
-          
-          // Create pipeline with explicit configuration
-          const testPipeline = await pipeline('text-generation', modelName, {
-            device: 'cpu',
-            dtype: 'fp32',
+
+          // Progressive model configuration based on model type and size
+          const isGemma = modelName.toLowerCase().includes('gemma');
+          const isLarge = isGemma || modelName.includes('gpt2');
+          const isXenova = modelName.startsWith('Xenova/');
+
+          const pipelineConfig = {
+            device: 'cpu', // Force CPU for Replit compatibility
+            dtype: isGemma ? 'fp16' : 'fp32', // Use fp16 for memory efficiency on Gemma
+            // Remove model_file_name as it may cause issues
             progress_callback: (data) => {
+              const progress = Math.round(data.progress || 0);
               if (data.status === 'downloading') {
-                console.log(`📥 Downloading ${modelName}: ${data.name} - ${Math.round(data.progress || 0)}%`);
+                console.log(`📥 ${modelName}: ${data.name} - ${progress}%`);
+              } else if (data.status === 'loading') {
+                console.log(`🔧 ${modelName}: Loading ${data.name}...`);
+              } else if (data.status === 'ready') {
+                console.log(`✅ ${modelName}: ${data.name} ready`);
+              } else if (data.status === 'initiate') {
+                console.log(`🚀 ${modelName}: Starting download of ${data.name}`);
               }
-            }
-          });
-          
+            },
+            // Add cache configuration for better performance
+            cache_dir: './.cache/transformers',
+            local_files_only: false,
+            // Memory optimization for larger models
+            ...(isLarge && {
+              low_cpu_mem_usage: true,
+              torch_dtype: isGemma ? 'float16' : 'float32'
+            })
+          };
+
+          const testPipeline = await pipeline('text-generation', modelName, pipelineConfig);
+
           console.log(`✅ Model ${modelName} loaded successfully`);
-          
+
           // Verify the model actually works with a simple test
           const testResult = await testPipeline('Hello', {
             max_new_tokens: 3,
             do_sample: false,
             temperature: 0.1
           });
-          
+
           console.log(`🧪 Test result for ${modelName}:`, testResult);
-          
+
           if (testResult && Array.isArray(testResult) && testResult[0] && testResult[0].generated_text) {
             console.log(`✅ Model ${modelName} verified working with output: "${testResult[0].generated_text}"`);
             selectedModel = { name: modelName, pipeline: testPipeline };
@@ -91,11 +116,39 @@ class LLMService {
           } else {
             throw new Error(`Model generated invalid output: ${JSON.stringify(testResult)}`);
           }
-          
+
         } catch (error) {
           lastError = error;
-          console.log(`❌ Model ${modelName} failed:`, error.message || error);
-          console.log(`Full error details:`, error);
+
+          // Extract comprehensive error information
+          const errorInfo = {
+            message: error?.message || error?.toString() || 'Unknown error',
+            name: error?.name || 'UnknownError',
+            code: error?.code || 'NO_CODE',
+            type: typeof error,
+            constructor: error?.constructor?.name,
+            stack: error?.stack?.slice(0, 300),
+            // Additional properties that might exist
+            status: error?.status,
+            statusText: error?.statusText,
+            url: error?.url,
+            // Raw error for debugging
+            raw: JSON.stringify(error, Object.getOwnPropertyNames(error))
+          };
+
+          console.log(`❌ Model ${modelName} failed with detailed error:`);
+          console.log(`Message: ${errorInfo.message}`);
+          console.log(`Type: ${errorInfo.name} (${errorInfo.type})`);
+          console.log(`Raw error data:`, errorInfo.raw);
+
+          // Log specific error patterns
+          if (errorInfo.message.includes('404') || errorInfo.message.includes('not found')) {
+            console.log(`🔍 Model ${modelName} not found in repository - trying next model`);
+          } else if (errorInfo.message.includes('memory') || errorInfo.message.includes('Memory')) {
+            console.log(`💾 Memory issue with ${modelName} - trying smaller model`);
+          } else if (errorInfo.message.includes('network') || errorInfo.message.includes('fetch')) {
+            console.log(`🌐 Network issue downloading ${modelName} - trying next model`);
+          }
         }
       }
 
@@ -146,10 +199,10 @@ class LLMService {
       const errorMessage = error.message || 'Unknown initialization error';
       console.error('💥 LLM Service initialization failed:', errorMessage);
       console.error('Full error:', error);
-      
+
       this.leftHemisphere.loadingError = errorMessage;
       this.rightHemisphere.loadingError = errorMessage;
-      
+
       // Retry or enable fallback
       if (this.initializationAttempts < this.maxAttempts) {
         console.log(`🔄 Retrying initialization in 5 seconds... (${this.initializationAttempts}/${this.maxAttempts})`);
@@ -163,7 +216,7 @@ class LLMService {
         this.fallbackMode = true;
         this.setupFallbackMode(error);
       }
-      
+
     } finally {
       if (this.leftHemisphere.isLoaded && this.rightHemisphere.isLoaded) {
         this.isInitializing = false;
@@ -173,18 +226,18 @@ class LLMService {
 
   private setupFallbackMode(error: any): void {
     console.log('🔄 Setting up fallback mode with mock responses');
-    
+
     this.leftHemisphere.isLoaded = true;
     this.leftHemisphere.modelName = 'Mock Analytical (Fallback)';
     this.leftHemisphere.loadingError = `Fallback mode: ${error?.message || 'LLM loading failed'}`;
-    
+
     this.rightHemisphere.isLoaded = true;
     this.rightHemisphere.modelName = 'Mock Creative (Fallback)';
     this.rightHemisphere.loadingError = `Fallback mode: ${error?.message || 'LLM loading failed'}`;
-    
+
     this.bridgeActive = true;
     this.isInitializing = false;
-    
+
     this.startActivityMonitoring();
     console.log('✅ Fallback mode activated - system operational with mock responses');
   }
@@ -195,7 +248,7 @@ class LLMService {
         // Simulate realistic neural activity patterns
         this.leftHemisphere.activity = 0.6 + Math.random() * 0.4;
         this.rightHemisphere.activity = 0.5 + Math.random() * 0.5;
-        
+
         // Update timestamps
         this.leftHemisphere.lastUpdate = Date.now();
         this.rightHemisphere.lastUpdate = Date.now();
@@ -221,7 +274,7 @@ class LLMService {
 
       // Prepare biochemical context
       const biochemicalState = this.formatBiochemicalContext(context);
-      
+
       // Generate left hemisphere (analytical) response
       const leftPrompt = this.createAnalyticalPrompt(prompt, biochemicalState, entityPersonality);
       const leftResponse = await this.generateFromHemisphere('left', leftPrompt);
@@ -263,12 +316,12 @@ class LLMService {
     entityPersonality?: string
   ): LLMResponse {
     console.log('🤖 Generating fallback response');
-    
+
     // Simple rule-based responses based on biochemical context
     let content = '';
     const dominantSignal = Object.entries(context.currentState)
       .sort(([, a], [, b]) => b - a)[0];
-    
+
     if (dominantSignal) {
       const [signal, level] = dominantSignal;
       switch (signal) {
@@ -320,7 +373,7 @@ class LLMService {
     const signals = Object.entries(context.currentState)
       .map(([signal, level]) => `${signal}: ${(level * 100).toFixed(1)}%`)
       .join(', ');
-    
+
     return `Biochemical state: ${signals}. Environmental: ${context.environmentalFactors?.biome || 'unknown'}`;
   }
 
@@ -348,14 +401,14 @@ Respond creatively in 1-2 sentences:`;
 
   private async generateFromHemisphere(hemisphere: 'left' | 'right', prompt: string): Promise<{ content: string; confidence: number }> {
     const model = hemisphere === 'left' ? this.leftHemisphere : this.rightHemisphere;
-    
+
     if (!model.generator) {
       throw new Error(`${hemisphere} hemisphere generator not available`);
     }
-    
+
     try {
       console.log(`🧠 Generating from ${hemisphere} hemisphere...`);
-      
+
       const result = await model.generator(prompt, {
         max_new_tokens: 50,
         temperature: hemisphere === 'left' ? 0.3 : 0.7,
@@ -374,16 +427,16 @@ Respond creatively in 1-2 sentences:`;
       // Extract generated text (remove original prompt)
       const fullText = result[0].generated_text;
       const generated = fullText.replace(prompt, '').trim();
-      
+
       console.log(`🧠 ${hemisphere} hemisphere extracted text: "${generated}"`);
-      
+
       if (generated.length === 0) {
         throw new Error(`${hemisphere} hemisphere generated no new content`);
       }
-      
+
       // Calculate confidence based on generation quality
       const confidence = this.calculateConfidence(generated);
-      
+
       // Update hemisphere activity
       if (hemisphere === 'left') {
         this.leftHemisphere.activity = Math.min(1.0, this.leftHemisphere.activity + 0.1);
@@ -407,13 +460,13 @@ Respond creatively in 1-2 sentences:`;
     const length = text.length;
     const wordCount = text.split(' ').length;
     const avgWordLength = length / Math.max(wordCount, 1);
-    
+
     // Base confidence on reasonable metrics
     let confidence = 0.5;
     if (length > 20 && length < 200) confidence += 0.2;
     if (wordCount > 5 && wordCount < 40) confidence += 0.2;
     if (avgWordLength > 3 && avgWordLength < 8) confidence += 0.1;
-    
+
     return Math.min(0.95, Math.max(0.3, confidence));
   }
 
@@ -425,7 +478,7 @@ Respond creatively in 1-2 sentences:`;
     // Weight responses based on biochemical context
     const analyticalWeight = (context.currentState.curiosity || 0.5) * leftResponse.confidence;
     const creativeWeight = (context.currentState.inspiration || 0.5) * rightResponse.confidence;
-    
+
     const totalWeight = analyticalWeight + creativeWeight || 1;
     const leftInfluence = analyticalWeight / totalWeight;
     const rightInfluence = creativeWeight / totalWeight;
@@ -437,7 +490,7 @@ Respond creatively in 1-2 sentences:`;
 
     // Create synthesized response
     let synthesizedContent = primaryResponse.content;
-    
+
     // Blend in secondary perspective if confidence is high enough
     if (secondaryResponse.confidence > 0.6 && Math.abs(leftInfluence - rightInfluence) < 0.3) {
       synthesizedContent = this.blendResponses(primaryResponse.content, secondaryResponse.content);
@@ -464,13 +517,13 @@ Respond creatively in 1-2 sentences:`;
     // Simple blending - combine key insights
     const primarySentences = primary.split(/[.!?]/).filter(s => s.trim()).slice(0, 2);
     const secondarySentences = secondary.split(/[.!?]/).filter(s => s.trim()).slice(0, 1);
-    
+
     let blended = primarySentences[0]?.trim() || '';
-    
+
     if (secondarySentences[0] && primarySentences.length > 0) {
       blended += '. ' + secondarySentences[0].trim();
     }
-    
+
     return blended || primary;
   }
 
