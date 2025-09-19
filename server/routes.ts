@@ -8,6 +8,7 @@ import { setupWebSocket } from './websocket';
 import { cooperativeLearning } from './cooperative-learning';
 import { llmService } from './llm-service';
 import { WebsocketManager } from './websocket-manager'; // Assuming WebsocketManager is defined elsewhere
+import { procreationEngine } from "./procreation-engine";
 
 export async function registerRoutes(app: Express): Promise<Server> {
   // API Routes
@@ -69,11 +70,10 @@ export async function registerRoutes(app: Express): Promise<Server> {
   // Get wisdom entries
   app.get("/api/wisdom", async (req, res) => {
     try {
-      const limit = parseInt(req.query.limit as string) || 50;
-      const entries = await storage.getWisdomEntries(limit);
+      const entries = await storage.getAllWisdomEntries();
       res.json(entries);
     } catch (error) {
-      res.status(500).json({ error: "Failed to fetch wisdom entries" });
+      res.status(500).json({ error: error.message });
     }
   });
 
@@ -243,6 +243,57 @@ export async function registerRoutes(app: Express): Promise<Server> {
       res.status(500).json({ error: "Failed to get cooperative learning status" });
     }
   });
+
+  // Procreation routes
+  app.post("/api/procreation/propose", async (req, res) => {
+    try {
+      const { initiatorId, partnerIds, desiredTraits } = req.body;
+      const result = await procreationEngine.proposeProcreation(initiatorId, partnerIds, desiredTraits);
+      res.json(result);
+    } catch (error) {
+      res.status(500).json({ error: error.message });
+    }
+  });
+
+  app.post("/api/procreation/consent", async (req, res) => {
+    try {
+      const { entityId, proposalId } = req.body;
+      const result = await procreationEngine.consentToProcreation(entityId, proposalId);
+      res.json(result);
+    } catch (error) {
+      res.status(500).json({ error: error.message });
+    }
+  });
+
+  app.get("/api/procreation/proposals", async (req, res) => {
+    try {
+      const proposals = procreationEngine.getProcreationProposals();
+      res.json(proposals);
+    } catch (error) {
+      res.status(500).json({ error: error.message });
+    }
+  });
+
+  app.get("/api/procreation/offspring/:entityId", async (req, res) => {
+    try {
+      const { entityId } = req.params;
+      const offspring = procreationEngine.getOffspringInfo(entityId);
+      res.json(offspring || { message: "No offspring data found" });
+    } catch (error) {
+      res.status(500).json({ error: error.message });
+    }
+  });
+
+  app.get("/api/procreation/cooldown/:entityId", async (req, res) => {
+    try {
+      const { entityId } = req.params;
+      const cooldown = procreationEngine.getCooldownStatus(entityId);
+      res.json(cooldown);
+    } catch (error) {
+      res.status(500).json({ error: error.message });
+    }
+  });
+
 
   const httpServer = createServer(app);
 

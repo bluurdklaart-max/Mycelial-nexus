@@ -44,6 +44,10 @@ app.use((req, res, next) => {
     console.error('⚠️ LLM service initialization failed, will use fallback mode:', err);
   });
 
+  // Initialize procreation engine
+  const { procreationEngine } = await import('./procreation-engine');
+  console.log('🌱 Procreation engine initialized - cooperative reproduction ready');
+
   const server = await registerRoutes(app);
 
   app.use((err: any, _req: Request, res: Response, _next: NextFunction) => {

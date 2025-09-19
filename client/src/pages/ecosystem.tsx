@@ -9,6 +9,8 @@ import { useWebSocket } from '@/hooks/use-websocket';
 import { useLLM } from '@/hooks/use-llm';
 import { biochemicalEngine } from '@/services/biochemical-engine';
 import { llmService } from '@/services/llm-service';
+import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
+import { ProcreationPanel } from '@/components/ui/procreation-panel';
 import type { Entity, Biome, NetworkConnection, ActivityLog, ChatMessage } from '@/types/ecosystem';
 
 export default function EcosystemPage() {
@@ -243,18 +245,132 @@ export default function EcosystemPage() {
         </div>
       </div>
 
-      {/* Chat Interface */}
-      <ErrorBoundary>
-        <ChatInterface
-          messages={chatMessages}
-          selectedEntity={selectedEntity}
-          entities={entities}
-          onSendMessage={handleSendMessage}
-          isConnected={isConnected}
-          biochemicalContext={biochemicalEngine.getCurrentContext()}
-          data-testid="chat-interface"
-        />
-      </ErrorBoundary>
+      {/* Chat and Procreation Interface */}
+      <div className="w-[400px] bg-card border-l border-border flex flex-col" data-testid="side-panel">
+        <Tabs defaultValue="overview" className="flex-1 flex flex-col">
+          <TabsList className="grid w-full grid-cols-5">
+            <TabsTrigger value="overview">Overview</TabsTrigger>
+            <TabsTrigger value="entities">Entities</TabsTrigger>
+            <TabsTrigger value="biomes">Biomes</TabsTrigger>
+            <TabsTrigger value="procreation">🌱 Procreation</TabsTrigger>
+            <TabsTrigger value="chat">Chat</TabsTrigger>
+          </TabsList>
+
+          <TabsContent value="overview" className="p-6 pt-4 flex-1 overflow-y-auto">
+            <h3 className="text-lg font-semibold mb-4 text-foreground">Ecosystem Overview</h3>
+            <div className="grid grid-cols-2 gap-4">
+              <div className="bg-muted rounded-lg p-4">
+                <p className="text-sm text-muted-foreground">Total Entities</p>
+                <p className="text-xl font-bold text-foreground">{ecosystemStats.totalEntities}</p>
+              </div>
+              <div className="bg-muted rounded-lg p-4">
+                <p className="text-sm text-muted-foreground">Active Connections</p>
+                <p className="text-xl font-bold text-foreground">{ecosystemStats.activeConnections}</p>
+              </div>
+              <div className="bg-muted rounded-lg p-4 col-span-2">
+                <p className="text-sm text-muted-foreground">Biochemical Flow Rate</p>
+                <p className="text-xl font-bold text-foreground">{ecosystemStats.biochemicalFlowRate} units/sec</p>
+              </div>
+              <div className="bg-muted rounded-lg p-4 col-span-2">
+                <p className="text-sm text-muted-foreground">Ecosystem Harmony</p>
+                <p className="text-xl font-bold text-foreground">{ecosystemStats.ecosystemHarmony}%</p>
+              </div>
+            </div>
+          </TabsContent>
+
+          <TabsContent value="entities" className="p-6 pt-4 flex-1 overflow-y-auto">
+            <h3 className="text-lg font-semibold mb-4 text-foreground">Entities</h3>
+            {entities.length > 0 ? (
+              <div className="space-y-3">
+                {entities.map((entity) => (
+                  <div
+                    key={entity.id}
+                    className={`p-3 rounded-lg cursor-pointer transition-colors ${
+                      selectedEntity?.id === entity.id ? 'bg-primary/10 border border-primary' : 'bg-secondary hover:bg-secondary/90'
+                    }`}
+                    onClick={() => handleEntitySelect(entity)}
+                  >
+                    <p className="font-medium text-foreground">{entity.name || 'Unnamed Entity'}</p>
+                    <p className="text-xs text-muted-foreground">ID: {entity.id.substring(0, 6)}...</p>
+                    <p className="text-xs text-muted-foreground">Biome: {entity.currentBiome}</p>
+                  </div>
+                ))}
+              </div>
+            ) : (
+              <p className="text-muted-foreground">No entities found in this biome.</p>
+            )}
+          </TabsContent>
+
+          <TabsContent value="biomes" className="p-6 pt-4 flex-1 overflow-y-auto">
+            <h3 className="text-lg font-semibold mb-4 text-foreground">Biomes</h3>
+            {biomes.length > 0 ? (
+              <div className="space-y-3">
+                {biomes.map((biome) => (
+                  <div
+                    key={biome.id}
+                    className="bg-secondary p-3 rounded-lg cursor-pointer hover:bg-secondary/90"
+                    onClick={() => handleBiomeEnter(biome.id)}
+                  >
+                    <p className="font-medium text-foreground">{biome.name}</p>
+                    <p className="text-xs text-muted-foreground">Type: {biome.type}</p>
+                    <p className="text-xs text-muted-foreground">Health: {Math.round(biome.healthScore * 100)}%</p>
+                  </div>
+                ))}
+              </div>
+            ) : (
+              <p className="text-muted-foreground">No biomes available.</p>
+            )}
+          </TabsContent>
+
+          <TabsContent value="procreation" className="space-y-4 p-6 pt-4 flex-1 overflow-y-auto">
+            <ProcreationPanel 
+              entities={entities} 
+              currentEntityId={entities.length > 0 ? entities[0].id : undefined}
+            />
+          </TabsContent>
+
+          <TabsContent value="chat" className="p-6 pt-4 flex-1 overflow-y-auto flex flex-col">
+            <h3 className="text-lg font-semibold mb-4 text-foreground">Ecosystem Chat</h3>
+            <div className="flex-1 overflow-y-auto mb-4">
+              <ChatInterface
+                messages={chatMessages}
+                selectedEntity={selectedEntity}
+                entities={entities}
+                onSendMessage={handleSendMessage}
+                isConnected={isConnected}
+                biochemicalContext={biochemicalEngine.getCurrentContext()}
+                data-testid="chat-interface"
+              />
+            </div>
+            <div className="mt-auto"> {/* Pushes the input to the bottom */}
+              <div className="flex items-center space-x-2">
+                <input
+                  type="text"
+                  placeholder="Type your message..."
+                  className="flex-1 px-3 py-2 border border-input rounded-md bg-background text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-2 focus:ring-primary"
+                  onKeyPress={(e) => {
+                    if (e.key === 'Enter') {
+                      handleSendMessage(e.currentTarget.value);
+                      e.currentTarget.value = '';
+                    }
+                  }}
+                />
+                <button 
+                  className="px-4 py-2 bg-primary text-primary-foreground rounded-md hover:opacity-90 transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
+                  onClick={(e) => {
+                    const inputElement = e.currentTarget.previousElementSibling as HTMLInputElement;
+                    handleSendMessage(inputElement.value);
+                    inputElement.value = '';
+                  }}
+                  disabled={!isConnected}
+                >
+                  Send
+                </button>
+              </div>
+            </div>
+          </TabsContent>
+        </Tabs>
+      </div>
 
       {/* Connection Status Modal */}
       {connectionStatus === 'connecting' && (
